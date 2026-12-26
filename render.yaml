@@ -13,3 +13,9 @@ services:
         sync: false
       - key: DATABASE_AUTH_TOKEN
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: APP_URL
+        sync: false

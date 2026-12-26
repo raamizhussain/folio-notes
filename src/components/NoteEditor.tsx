@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -8,22 +8,35 @@ import {
   CheckSquare,
   ChevronLeft,
   Code,
+  Columns2,
+  Download,
   Eye,
+  EyeOff,
   Feather,
+  Hash,
+  Heading1,
   Heading2,
   Heading3,
+  History,
+  ImagePlus,
   Italic,
   List,
+  ListOrdered,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Minus,
+  MoreHorizontal,
   PenLine,
   Pin,
   Plus,
   Quote,
+  Table,
   Trash2,
+  X,
 } from 'lucide-react';
+import { api } from '../lib/api';
 import { getPageColor } from '../lib/constants';
 import {
   formatFullDate,
@@ -32,11 +45,58 @@ import {
   toggleMarkdownCheckbox,
 } from '../lib/format';
 import { PageIconGlyph } from './Icons';
-import type { Note, Page, SaveState } from '../types';
+import type { EditorViewMode, Note, Page, SaveState, Tag } from '../types';
+
+interface SlashCommand {
+  id: string;
+  label: string;
+  hint: string;
+  icon: React.ComponentType<{ className?: string }>;
+  apply: 'prefix' | 'block' | 'image';
+  value: string;
+}
+
+const SLASH_COMMANDS: SlashCommand[] = [
+  { id: 'h1', label: 'Heading 1', hint: '# Large title', icon: Heading1, apply: 'prefix', value: '# ' },
+  { id: 'h2', label: 'Heading 2', hint: '## Section', icon: Heading2, apply: 'prefix', value: '## ' },
+  { id: 'h3', label: 'Heading 3', hint: '### Subsection', icon: Heading3, apply: 'prefix', value: '### ' },
+  { id: 'todo', label: 'Checklist', hint: '- [ ] Task item', icon: CheckSquare, apply: 'prefix', value: '- [ ] ' },
+  { id: 'bullet', label: 'Bullet list', hint: '- List item', icon: List, apply: 'prefix', value: '- ' },
+  { id: 'number', label: 'Numbered list', hint: '1. Ordered item', icon: ListOrdered, apply: 'prefix', value: '1. ' },
+  { id: 'quote', label: 'Quote', hint: '> Callout quote', icon: Quote, apply: 'prefix', value: '> ' },
+  { id: 'code', label: 'Code block', hint: '``` snippet', icon: Code, apply: 'block', value: '```\n\n```' },
+  {
+    id: 'table',
+    label: 'Table',
+    hint: 'Markdown table',
+    icon: Table,
+    apply: 'block',
+    value: '| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |',
+  },
+  { id: 'divider', label: 'Divider', hint: '--- horizontal line', icon: Minus, apply: 'block', value: '---' },
+  { id: 'image', label: 'Image', hint: 'Upload & embed image', icon: ImagePlus, apply: 'image', value: '' },
+];
+
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function NoteEditor({
   note,
   pages,
+  allTags,
   saveState,
   isDark,
   focusMode,
@@ -44,17 +104,26 @@ export function NoteEditor({
   titleInputRef,
   onChangeTitle,
   onChangeContent,
+  onChangeTags,
+  onCreateTag,
   onMoveToPage,
   onTogglePin,
+  onToggleHidden,
+  onOpenLockModal,
+  onLockNoteNow,
+  onNoteUnlocked,
+  onOpenHistory,
   onDeleteNote,
   onRetrySave,
   onToggleFocusMode,
   onBackToList,
   onCreateNote,
   onCreatePage,
+  onNotify,
 }: {
   note: Note | null;
   pages: Page[];
+  allTags: Tag[];
   saveState: SaveState;
   isDark: boolean;
   focusMode: boolean;
@@ -62,19 +131,49 @@ export function NoteEditor({
   titleInputRef: React.RefObject<HTMLTextAreaElement | null>;
   onChangeTitle: (value: string) => void;
   onChangeContent: (value: string) => void;
+  onChangeTags: (tagIds: string[]) => void;
+  onCreateTag: (name: string) => Promise<Tag | null>;
   onMoveToPage: (pageId: string) => void;
   onTogglePin: () => void;
+  onToggleHidden: () => void;
+  onOpenLockModal: () => void;
+  onLockNoteNow: () => void;
+  onNoteUnlocked: (note: Note) => void;
+  onOpenHistory: () => void;
   onDeleteNote: () => void;
   onRetrySave: () => void;
   onToggleFocusMode: () => void;
   onBackToList: () => void;
   onCreateNote: () => void;
   onCreatePage: () => void;
+  onNotify: (msg: string, tone?: 'default' | 'success' | 'error') => void;
 }) {
-  const [editorMode, setEditorMode] = useState<'write' | 'preview'>('write');
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const [editorMode, setEditorMode] = useState<EditorViewMode>('write');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [dragOverEditor, setDragOverEditor] = useState(false);
 
-  // Auto-resize title textarea cleanly when note or title changes
+  // Tag picker state
+  const [addingTag, setAddingTag] = useState(false);
+  const [tagInput, setTagInput] = useState('');
+
+  // Slash command menu state
+  const [slashState, setSlashState] = useState<{
+    open: boolean;
+    slashIndex: number;
+    query: string;
+    activeIdx: number;
+  }>({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+
+  // Locked note unlock state
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
   useLayoutEffect(() => {
     const el = titleInputRef.current;
     if (!el) return;
@@ -82,7 +181,6 @@ export function NoteEditor({
     el.style.height = `${el.scrollHeight}px`;
   }, [note?.id, note?.title, editorMode, titleInputRef]);
 
-  // Auto-resize body textarea smoothly
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
@@ -90,14 +188,37 @@ export function NoteEditor({
     el.style.height = `${Math.max(el.scrollHeight, 360)}px`;
   }, [note?.id, note?.content, editorMode]);
 
-  // Reset to write mode only if opening a completely empty new note
   useEffect(() => {
-    if (note && !note.title && !note.content) {
+    setUnlockPassword('');
+    setUnlockError('');
+    setMenuOpen(false);
+    setAddingTag(false);
+    setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+    if (note && !note.title && !note.content && !note.isLocked) {
       setEditorMode('write');
     }
   }, [note?.id]);
 
-  // Empty state when no note is selected
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
+
+  const filteredSlash = useMemo(() => {
+    const q = slashState.query.trim().toLowerCase();
+    if (!q) return SLASH_COMMANDS;
+    return SLASH_COMMANDS.filter(
+      (c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)
+    );
+  }, [slashState.query]);
+
+  // Empty state
   if (!note) {
     return (
       <main
@@ -132,10 +253,7 @@ export function NoteEditor({
           type="button"
           onClick={canCreateNote ? onCreateNote : onCreatePage}
           className="mt-6 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-opacity hover:opacity-92"
-          style={{
-            backgroundColor: 'var(--accent)',
-            color: 'var(--accent-ink)',
-          }}
+          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
         >
           <Plus className="h-4 w-4" />
           {canCreateNote ? 'New note' : 'New page'}
@@ -144,19 +262,226 @@ export function NoteEditor({
     );
   }
 
-  const currentPage = pages.find((p) => p.id === note.pageId) ?? null;
-  const pagePalette = currentPage
-    ? getPageColor(currentPage.color, isDark)
-    : null;
+  // Locked note unlock screen
+  if (note.isLocked) {
+    const handleUnlock = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setUnlockError('');
+      if (!unlockPassword) {
+        setUnlockError('Please enter the password.');
+        return;
+      }
+      setUnlocking(true);
+      try {
+        const { note: unlocked } = await api.notes.unlock(note.id, unlockPassword);
+        setUnlockPassword('');
+        onNoteUnlocked(unlocked);
+      } catch (err) {
+        setUnlockError(
+          err instanceof Error ? err.message : 'Incorrect password.'
+        );
+      } finally {
+        setUnlocking(false);
+      }
+    };
 
+    return (
+      <main
+        className="flex h-full flex-1 flex-col"
+        style={{ backgroundColor: 'var(--bg)' }}
+      >
+        <header
+          className="flex h-14 shrink-0 items-center justify-between border-b px-4"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <button
+            type="button"
+            onClick={onBackToList}
+            className="inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-xs font-medium md:hidden"
+            style={{ color: 'var(--ink-secondary)' }}
+          >
+            <ChevronLeft className="h-4 w-4" />
+            Notes
+          </button>
+          <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Protected note
+          </span>
+          <button
+            type="button"
+            onClick={onDeleteNote}
+            className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+            style={{ color: 'var(--ink-muted)' }}
+            aria-label="Move note to Trash"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </header>
+
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div
+            className="animate-scale-in w-full max-w-sm rounded-2xl border p-7 text-center"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border)',
+              boxShadow: 'var(--shadow-card)',
+            }}
+          >
+            <div
+              className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <Lock className="h-5 w-5" />
+            </div>
+            <h2
+              className="font-serif-editorial text-2xl font-medium"
+              style={{ color: 'var(--ink)' }}
+            >
+              {note.title.trim() || 'Untitled note'}
+            </h2>
+            <p className="mt-1.5 text-sm" style={{ color: 'var(--ink-muted)' }}>
+              Enter this note&apos;s password to read and edit.
+            </p>
+            <form onSubmit={handleUnlock} className="mt-5 space-y-3">
+              <input
+                type="password"
+                autoFocus
+                value={unlockPassword}
+                onChange={(e) => setUnlockPassword(e.target.value)}
+                placeholder="Note password"
+                className="h-11 w-full rounded-xl border px-3.5 text-sm outline-none focus:ring-2 focus:ring-[var(--accent-soft)]"
+                style={{
+                  backgroundColor: 'var(--bg)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--ink)',
+                }}
+              />
+              {unlockError && (
+                <p className="text-xs" style={{ color: 'var(--danger)' }}>
+                  {unlockError}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={unlocking}
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-sm font-medium disabled:opacity-60"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+              >
+                {unlocking && <Loader2 className="h-4 w-4 animate-spin" />}
+                Unlock note
+              </button>
+            </form>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const currentPage = pages.find((p) => p.id === note.pageId) ?? null;
+  const pagePalette = currentPage ? getPageColor(currentPage.color, isDark) : null;
   const words = getWordCount(`${note.title}\n${note.content}`);
   const charCount = note.content.length;
 
-  // Apply inline markdown formatting around the current selection in the textarea
+  const insertAtCursor = (snippet: string, moveCursorOffset = 0) => {
+    const el = bodyRef.current;
+    const start = el ? el.selectionStart : note.content.length;
+    const end = el ? el.selectionEnd : note.content.length;
+    const next = note.content.slice(0, start) + snippet + note.content.slice(end);
+    onChangeContent(next);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const pos = start + snippet.length + moveCursorOffset;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleImageFile = async (file: File) => {
+    if (!ALLOWED_IMAGE_MIMES.has(file.type)) {
+      onNotify('Only PNG, JPEG, WebP, or GIF images are supported.', 'error');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      onNotify('Images must be 2 MB or smaller.', 'error');
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const dataBase64 = await fileToBase64(file);
+      const { attachment } = await api.attachments.upload({
+        noteId: note.id,
+        filename: file.name || 'image.png',
+        mimeType: file.type,
+        dataBase64,
+      });
+      const alt = attachment.filename.replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '');
+      insertAtCursor(`\n![${alt}](${attachment.url})\n`);
+      onNotify('Image uploaded and embedded.', 'success');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to upload image.',
+        'error'
+      );
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const executeSlashCommand = (cmd: SlashCommand) => {
+    const el = bodyRef.current;
+    const cursorPos = el ? el.selectionStart : note.content.length;
+    const fromIdx = slashState.slashIndex >= 0 ? slashState.slashIndex : cursorPos;
+
+    if (cmd.apply === 'image') {
+      const cleaned =
+        note.content.slice(0, fromIdx) + note.content.slice(cursorPos);
+      onChangeContent(cleaned);
+      setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+      imageInputRef.current?.click();
+      return;
+    }
+
+    const insertion = cmd.apply === 'prefix' ? cmd.value : `${cmd.value}\n`;
+    const next =
+      note.content.slice(0, fromIdx) + insertion + note.content.slice(cursorPos);
+    onChangeContent(next);
+    setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const pos =
+        cmd.id === 'code'
+          ? fromIdx + 4
+          : fromIdx + insertion.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleBodyChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    const cursor = e.target.selectionStart;
+    onChangeContent(val);
+
+    // Detect slash command right before cursor
+    const textBefore = val.slice(0, cursor);
+    const match = textBefore.match(/(^|\s)\/([a-zA-Z0-9]*)$/);
+    if (match) {
+      const slashIndex = cursor - match[2].length - 1;
+      setSlashState({
+        open: true,
+        slashIndex,
+        query: match[2],
+        activeIdx: 0,
+      });
+    } else if (slashState.open) {
+      setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+    }
+  };
+
   const applyWrap = (before: string, after = before, placeholder = 'text') => {
     const el = bodyRef.current;
     if (!el) return;
-    if (editorMode !== 'write') setEditorMode('write');
+    if (editorMode === 'preview') setEditorMode('write');
 
     const start = el.selectionStart;
     const end = el.selectionEnd;
@@ -170,27 +495,24 @@ export function NoteEditor({
       note.content.slice(end);
 
     onChangeContent(nextContent);
-
     requestAnimationFrame(() => {
       el.focus();
-      const selStart = start + before.length;
-      const selEnd = selStart + inner.length;
-      el.setSelectionRange(selStart, selEnd);
+      el.setSelectionRange(
+        start + before.length,
+        start + before.length + inner.length
+      );
     });
   };
 
-  // Prefix the current line(s) with markdown syntax (heading, bullet, checklist, quote)
   const applyLinePrefix = (prefix: string) => {
     const el = bodyRef.current;
     if (!el) return;
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const content = note.content;
-
     const lineStart = content.lastIndexOf('\n', start - 1) + 1;
     const lineEndIdx = content.indexOf('\n', end);
     const lineEnd = lineEndIdx === -1 ? content.length : lineEndIdx;
-
     const block = content.slice(lineStart, lineEnd);
     const lines = block.split('\n');
     const allPrefixed = lines.every((l) => l.startsWith(prefix));
@@ -198,38 +520,49 @@ export function NoteEditor({
       .map((l) => (allPrefixed ? l.slice(prefix.length) : `${prefix}${l}`))
       .join('\n');
 
-    const nextContent =
-      content.slice(0, lineStart) + updatedBlock + content.slice(lineEnd);
-    onChangeContent(nextContent);
-
+    onChangeContent(
+      content.slice(0, lineStart) + updatedBlock + content.slice(lineEnd)
+    );
     requestAnimationFrame(() => {
       el.focus();
-      el.setSelectionRange(
-        lineStart,
-        lineStart + updatedBlock.length
-      );
-    });
-  };
-
-  const insertDivider = () => {
-    const el = bodyRef.current;
-    if (!el) return;
-    const pos = el.selectionStart;
-    const before = note.content.slice(0, pos);
-    const after = note.content.slice(el.selectionEnd);
-    const insertion = `${before && !before.endsWith('\n\n') ? '\n\n' : ''}---\n\n`;
-    onChangeContent(before + insertion + after);
-    requestAnimationFrame(() => {
-      el.focus();
-      const nextPos = before.length + insertion.length;
-      el.setSelectionRange(nextPos, nextPos);
+      el.setSelectionRange(lineStart, lineStart + updatedBlock.length);
     });
   };
 
   const handleBodyKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
 
-    // Formatting shortcuts
+    // Navigate slash menu if open
+    if (slashState.open && filteredSlash.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashState((s) => ({
+          ...s,
+          activeIdx: (s.activeIdx + 1) % filteredSlash.length,
+        }));
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashState((s) => ({
+          ...s,
+          activeIdx:
+            (s.activeIdx - 1 + filteredSlash.length) % filteredSlash.length,
+        }));
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        executeSlashCommand(filteredSlash[slashState.activeIdx] || filteredSlash[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+        return;
+      }
+    }
+
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
       const key = e.key.toLowerCase();
       if (key === 'b') {
@@ -244,26 +577,21 @@ export function NoteEditor({
       }
     }
 
-    // Tab inserts 2 spaces instead of jumping focus away
     if (e.key === 'Tab') {
       e.preventDefault();
       const start = el.selectionStart;
       const end = el.selectionEnd;
-      const next =
-        note.content.slice(0, start) + '  ' + note.content.slice(end);
-      onChangeContent(next);
-      requestAnimationFrame(() => {
-        el.setSelectionRange(start + 2, start + 2);
-      });
+      onChangeContent(
+        note.content.slice(0, start) + '  ' + note.content.slice(end)
+      );
+      requestAnimationFrame(() => el.setSelectionRange(start + 2, start + 2));
       return;
     }
 
-    // Smart list continuation on Enter
     if (e.key === 'Enter' && !e.shiftKey) {
       const start = el.selectionStart;
       const end = el.selectionEnd;
       if (start !== end) return;
-
       const lineStart = note.content.lastIndexOf('\n', start - 1) + 1;
       const currentLine = note.content.slice(lineStart, start);
 
@@ -274,16 +602,12 @@ export function NoteEditor({
       if (taskMatch) {
         e.preventDefault();
         if (!taskMatch[2].trim()) {
-          const next = note.content.slice(0, lineStart) + note.content.slice(start);
-          onChangeContent(next);
+          onChangeContent(note.content.slice(0, lineStart) + note.content.slice(start));
           requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
         } else {
           const prefix = `\n${taskMatch[1].replace(/\[[ xX]\]/, '[ ]')}`;
-          const next = note.content.slice(0, start) + prefix + note.content.slice(start);
-          onChangeContent(next);
-          requestAnimationFrame(() =>
-            el.setSelectionRange(start + prefix.length, start + prefix.length)
-          );
+          onChangeContent(note.content.slice(0, start) + prefix + note.content.slice(start));
+          requestAnimationFrame(() => el.setSelectionRange(start + prefix.length, start + prefix.length));
         }
         return;
       }
@@ -291,16 +615,12 @@ export function NoteEditor({
       if (bulletMatch) {
         e.preventDefault();
         if (!bulletMatch[2].trim()) {
-          const next = note.content.slice(0, lineStart) + note.content.slice(start);
-          onChangeContent(next);
+          onChangeContent(note.content.slice(0, lineStart) + note.content.slice(start));
           requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
         } else {
           const prefix = `\n${bulletMatch[1]}`;
-          const next = note.content.slice(0, start) + prefix + note.content.slice(start);
-          onChangeContent(next);
-          requestAnimationFrame(() =>
-            el.setSelectionRange(start + prefix.length, start + prefix.length)
-          );
+          onChangeContent(note.content.slice(0, start) + prefix + note.content.slice(start));
+          requestAnimationFrame(() => el.setSelectionRange(start + prefix.length, start + prefix.length));
         }
         return;
       }
@@ -308,36 +628,154 @@ export function NoteEditor({
       if (numMatch) {
         e.preventDefault();
         if (!numMatch[4].trim()) {
-          const next = note.content.slice(0, lineStart) + note.content.slice(start);
-          onChangeContent(next);
+          onChangeContent(note.content.slice(0, lineStart) + note.content.slice(start));
           requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
         } else {
           const prefix = `\n${numMatch[1]}${Number(numMatch[2]) + 1}${numMatch[3]}`;
-          const next = note.content.slice(0, start) + prefix + note.content.slice(start);
-          onChangeContent(next);
-          requestAnimationFrame(() =>
-            el.setSelectionRange(start + prefix.length, start + prefix.length)
-          );
+          onChangeContent(note.content.slice(0, start) + prefix + note.content.slice(start));
+          requestAnimationFrame(() => el.setSelectionRange(start + prefix.length, start + prefix.length));
         }
       }
     }
   };
 
-  // Track rendered checkbox indices inside Preview mode so clicks toggle the exact task item
+  const handleDownloadMarkdown = () => {
+    const safeTitle = (note.title.trim() || 'untitled-note')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60);
+    const body = note.title.trim()
+      ? `# ${note.title.trim()}\n\n${note.content}`
+      : note.content;
+    const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeTitle || 'note'}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setMenuOpen(false);
+  };
+
+  const handleAttachExistingOrNewTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = tagInput.trim().replace(/^#+/, '').toLowerCase();
+    if (!cleaned) {
+      setAddingTag(false);
+      return;
+    }
+    const existing = allTags.find((t) => t.name.toLowerCase() === cleaned);
+    if (existing) {
+      if (!note.tags.some((t) => t.id === existing.id)) {
+        onChangeTags([...note.tags.map((t) => t.id), existing.id]);
+      }
+      setTagInput('');
+      setAddingTag(false);
+      return;
+    }
+    const created = await onCreateTag(cleaned);
+    if (created) {
+      onChangeTags([...note.tags.map((t) => t.id), created.id]);
+    }
+    setTagInput('');
+    setAddingTag(false);
+  };
+
+  const availableTagSuggestions = allTags.filter(
+    (t) =>
+      !note.tags.some((nt) => nt.id === t.id) &&
+      (!tagInput.trim() || t.name.includes(tagInput.trim().toLowerCase()))
+  );
+
   let checkboxRenderCounter = 0;
+
+  const renderMarkdownPreview = () => (
+    <article>
+      <h1
+        className="font-serif-editorial text-[2rem] leading-[1.2] font-medium tracking-tight sm:text-[2.35rem]"
+        style={{ color: note.title.trim() ? 'var(--ink)' : 'var(--ink-muted)' }}
+      >
+        {note.title.trim() || 'Untitled'}
+      </h1>
+      <div className="my-5 h-px w-16" style={{ backgroundColor: 'var(--border)' }} />
+      {note.content.trim() ? (
+        <div className="prose-folio">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              a: ({ ...props }) => (
+                <a {...props} target="_blank" rel="noopener noreferrer" />
+              ),
+              input: ({ type, checked, ...props }) => {
+                if (type !== 'checkbox') return <input type={type} {...props} />;
+                const idx = checkboxRenderCounter++;
+                return (
+                  <input
+                    type="checkbox"
+                    checked={Boolean(checked)}
+                    onChange={() =>
+                      onChangeContent(toggleMarkdownCheckbox(note.content, idx))
+                    }
+                    aria-label={`Toggle task ${idx + 1}`}
+                  />
+                );
+              },
+            }}
+          >
+            {note.content}
+          </ReactMarkdown>
+        </div>
+      ) : (
+        <p className="text-sm italic" style={{ color: 'var(--ink-muted)' }}>
+          This note is empty. Switch to Write to add content.
+        </p>
+      )}
+    </article>
+  );
 
   return (
     <main
-      className="flex h-full min-w-0 flex-1 flex-col"
+      className="relative flex h-full min-w-0 flex-1 flex-col"
       style={{ backgroundColor: 'var(--bg)' }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          setDragOverEditor(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragOverEditor(false);
+      }}
+      onDrop={(e) => {
+        const files = Array.from(e.dataTransfer.files || []);
+        if (files.length > 0 && files[0].type.startsWith('image/')) {
+          e.preventDefault();
+          setDragOverEditor(false);
+          void handleImageFile(files[0]);
+        } else {
+          setDragOverEditor(false);
+        }
+      }}
     >
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void handleImageFile(f);
+        }}
+      />
+
       {/* Top toolbar */}
       <header
         className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
         <div className="flex min-w-0 items-center gap-2">
-          {/* Mobile back button */}
           <button
             type="button"
             onClick={onBackToList}
@@ -349,7 +787,6 @@ export function NoteEditor({
             <span>Notes</span>
           </button>
 
-          {/* Focus mode toggle (desktop) */}
           <button
             type="button"
             onClick={onToggleFocusMode}
@@ -368,8 +805,7 @@ export function NoteEditor({
             )}
           </button>
 
-          {/* Page breadcrumb / move-to-page selector */}
-          {pages.length > 0 && (
+          {pages.length > 0 && !note.isHidden && (
             <div
               className="flex min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1"
               style={{
@@ -379,27 +815,20 @@ export function NoteEditor({
               }}
             >
               {currentPage && (
-                <PageIconGlyph
-                  icon={currentPage.icon}
-                  className="h-3.5 w-3.5 shrink-0"
-                />
+                <PageIconGlyph icon={currentPage.icon} className="h-3.5 w-3.5 shrink-0" />
               )}
               <select
                 value={note.pageId}
                 onChange={(e) => onMoveToPage(e.target.value)}
                 aria-label="Move note to page"
-                title="Move note to another page"
-                className="max-w-[140px] cursor-pointer truncate bg-transparent text-xs font-medium outline-none sm:max-w-[180px]"
+                className="max-w-[120px] cursor-pointer truncate bg-transparent text-xs font-medium outline-none sm:max-w-[160px]"
                 style={{ color: 'inherit' }}
               >
                 {pages.map((p) => (
                   <option
                     key={p.id}
                     value={p.id}
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      color: 'var(--ink)',
-                    }}
+                    style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--ink)' }}
                   >
                     {p.title}
                   </option>
@@ -408,27 +837,33 @@ export function NoteEditor({
             </div>
           )}
 
-          {/* Save status indicator */}
+          {note.isHidden && (
+            <span
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <EyeOff className="h-3 w-3" />
+              Hidden
+            </span>
+          )}
+
           <div className="hidden items-center gap-1.5 text-xs sm:flex">
-            {saveState === 'saving' && (
-              <span
-                className="inline-flex items-center gap-1"
-                style={{ color: 'var(--ink-muted)' }}
-              >
+            {uploadingImage ? (
+              <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Uploading…
+              </span>
+            ) : saveState === 'saving' ? (
+              <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
                 <Loader2 className="h-3 w-3 animate-spin" />
                 Saving…
               </span>
-            )}
-            {saveState === 'saved' && (
-              <span
-                className="inline-flex items-center gap-1"
-                style={{ color: 'var(--ink-muted)' }}
-              >
+            ) : saveState === 'saved' ? (
+              <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
                 <Check className="h-3 w-3" style={{ color: 'var(--accent)' }} />
                 Saved
               </span>
-            )}
-            {saveState === 'error' && (
+            ) : saveState === 'error' ? (
               <button
                 type="button"
                 onClick={onRetrySave}
@@ -438,135 +873,187 @@ export function NoteEditor({
                 <AlertCircle className="h-3 w-3" />
                 Retry save
               </button>
-            )}
+            ) : null}
           </div>
         </div>
 
         {/* Right controls */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Write / Preview toggle */}
+          {/* Write / Split / Preview */}
           <div
             className="flex items-center rounded-xl border p-0.5"
-            style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              borderColor: 'var(--border)',
-            }}
+            style={{ backgroundColor: 'var(--bg-sidebar)', borderColor: 'var(--border)' }}
           >
-            <button
-              type="button"
-              onClick={() => setEditorMode('write')}
-              className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-all"
-              style={{
-                backgroundColor:
-                  editorMode === 'write' ? 'var(--bg-elevated)' : 'transparent',
-                color:
-                  editorMode === 'write' ? 'var(--ink)' : 'var(--ink-muted)',
-                boxShadow:
-                  editorMode === 'write' ? 'var(--shadow-card)' : 'none',
-              }}
-              aria-pressed={editorMode === 'write'}
-            >
-              <PenLine className="h-3 w-3" />
-              <span className="hidden sm:inline">Write</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditorMode('preview')}
-              className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-all"
-              style={{
-                backgroundColor:
-                  editorMode === 'preview' ? 'var(--bg-elevated)' : 'transparent',
-                color:
-                  editorMode === 'preview' ? 'var(--ink)' : 'var(--ink-muted)',
-                boxShadow:
-                  editorMode === 'preview' ? 'var(--shadow-card)' : 'none',
-              }}
-              aria-pressed={editorMode === 'preview'}
-            >
-              <Eye className="h-3 w-3" />
-              <span className="hidden sm:inline">Preview</span>
-            </button>
+            {(
+              [
+                { id: 'write', icon: PenLine, label: 'Write', hideMobile: false },
+                { id: 'split', icon: Columns2, label: 'Split', hideMobile: true },
+                { id: 'preview', icon: Eye, label: 'Preview', hideMobile: false },
+              ] as const
+            ).map((m) => {
+              const Icon = m.icon;
+              const active = editorMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setEditorMode(m.id)}
+                  className={`${m.hideMobile ? 'hidden xl:inline-flex' : 'inline-flex'} h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-all`}
+                  style={{
+                    backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+                    color: active ? 'var(--ink)' : 'var(--ink-muted)',
+                    boxShadow: active ? 'var(--shadow-card)' : 'none',
+                  }}
+                  title={m.label}
+                  aria-pressed={active}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span className="hidden sm:inline">{m.label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <button
-            type="button"
-            onClick={onTogglePin}
-            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
-            style={{
-              color: note.isPinned ? 'var(--accent)' : 'var(--ink-muted)',
-              backgroundColor: note.isPinned ? 'var(--accent-soft)' : 'transparent',
-            }}
-            title={note.isPinned ? 'Unpin note' : 'Pin note'}
-            aria-label={note.isPinned ? 'Unpin note' : 'Pin note'}
-          >
-            <Pin className="h-4 w-4" />
-          </button>
+          {!note.isHidden && (
+            <button
+              type="button"
+              onClick={onTogglePin}
+              className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
+              style={{
+                color: note.isPinned ? 'var(--accent)' : 'var(--ink-muted)',
+                backgroundColor: note.isPinned ? 'var(--accent-soft)' : 'transparent',
+              }}
+              title={note.isPinned ? 'Unpin note' : 'Pin note'}
+              aria-label={note.isPinned ? 'Unpin note' : 'Pin note'}
+            >
+              <Pin className="h-4 w-4" />
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={onDeleteNote}
-            className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-            style={{ color: 'var(--ink-muted)' }}
-            title="Delete note"
-            aria-label="Delete note"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          {/* Note actions overflow menu */}
+          <div className="relative" ref={moreMenuRef}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((v) => !v)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)]"
+              style={{ color: 'var(--ink-muted)' }}
+              aria-label="More note actions"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+
+            {menuOpen && (
+              <div
+                className="animate-scale-in absolute right-0 top-10 z-30 w-52 rounded-xl border p-1.5"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border)',
+                  boxShadow: 'var(--shadow-float)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenHistory();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--ink)' }}
+                >
+                  <History className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                  Version history
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenLockModal();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--ink)' }}
+                >
+                  <Lock className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                  {note.hasPassword ? 'Manage note password' : 'Lock with password'}
+                </button>
+                {note.hasPassword && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onLockNoteNow();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-[var(--bg-hover)]"
+                    style={{ color: 'var(--ink)' }}
+                  >
+                    <Lock className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                    Lock note now
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onToggleHidden();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--ink)' }}
+                >
+                  <EyeOff className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                  {note.isHidden ? 'Remove from Vault' : 'Hide in Vault'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadMarkdown}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--ink)' }}
+                >
+                  <Download className="h-3.5 w-3.5" style={{ color: 'var(--ink-muted)' }} />
+                  Download as .md
+                </button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onDeleteNote();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-[var(--danger-soft)]"
+                  style={{ color: 'var(--danger)' }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Move to Trash
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Subtle formatting bar (Write mode) */}
-      {editorMode === 'write' && (
+      {/* Formatting bar (Write & Split modes) */}
+      {editorMode !== 'preview' && (
         <div
           className="flex shrink-0 items-center justify-center border-b px-4 py-1.5"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div className="folio-scroll flex items-center gap-0.5 overflow-x-auto">
             {[
-              {
-                label: 'Heading',
-                icon: Heading2,
-                action: () => applyLinePrefix('## '),
-              },
-              {
-                label: 'Subheading',
-                icon: Heading3,
-                action: () => applyLinePrefix('### '),
-              },
-              {
-                label: 'Bold (⌘B)',
-                icon: Bold,
-                action: () => applyWrap('**', '**', 'bold text'),
-              },
-              {
-                label: 'Italic (⌘I)',
-                icon: Italic,
-                action: () => applyWrap('*', '*', 'italic text'),
-              },
-              {
-                label: 'Bullet list',
-                icon: List,
-                action: () => applyLinePrefix('- '),
-              },
-              {
-                label: 'Checklist',
-                icon: CheckSquare,
-                action: () => applyLinePrefix('- [ ] '),
-              },
-              {
-                label: 'Quote',
-                icon: Quote,
-                action: () => applyLinePrefix('> '),
-              },
-              {
-                label: 'Inline code',
-                icon: Code,
-                action: () => applyWrap('`', '`', 'code'),
-              },
+              { label: 'Heading', icon: Heading2, action: () => applyLinePrefix('## ') },
+              { label: 'Subheading', icon: Heading3, action: () => applyLinePrefix('### ') },
+              { label: 'Bold (⌘B)', icon: Bold, action: () => applyWrap('**', '**', 'bold text') },
+              { label: 'Italic (⌘I)', icon: Italic, action: () => applyWrap('*', '*', 'italic text') },
+              { label: 'Bullet list', icon: List, action: () => applyLinePrefix('- ') },
+              { label: 'Checklist', icon: CheckSquare, action: () => applyLinePrefix('- [ ] ') },
+              { label: 'Quote', icon: Quote, action: () => applyLinePrefix('> ') },
+              { label: 'Inline code', icon: Code, action: () => applyWrap('`', '`', 'code') },
               {
                 label: 'Divider',
                 icon: Minus,
-                action: insertDivider,
+                action: () => insertAtCursor('\n\n---\n\n'),
+              },
+              {
+                label: 'Insert image',
+                icon: ImagePlus,
+                action: () => imageInputRef.current?.click(),
               },
             ].map((item) => {
               const Icon = item.icon;
@@ -585,125 +1072,291 @@ export function NoteEditor({
                 </button>
               );
             })}
+            <span
+              className="ml-2 hidden text-[10.5px] sm:inline"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              Type <kbd className="rounded border px-1" style={{ borderColor: 'var(--border)' }}>/</kbd> for commands
+            </span>
           </div>
         </div>
       )}
 
-      {/* Scrollable paper canvas */}
-      <div className="folio-scroll flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[740px] px-6 pb-28 pt-10 sm:px-10 sm:pt-12">
-          {editorMode === 'write' ? (
-            <>
+      {/* Drag image overlay */}
+      {dragOverEditor && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-[var(--accent-soft)] backdrop-blur-[1px]">
+          <div
+            className="rounded-2xl border-2 border-dashed px-8 py-6 text-center"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--accent)',
+              color: 'var(--ink)',
+            }}
+          >
+            <ImagePlus className="mx-auto mb-2 h-7 w-7" style={{ color: 'var(--accent)' }} />
+            <p className="text-sm font-medium">Drop image to embed in note</p>
+          </div>
+        </div>
+      )}
+
+      {/* Paper Canvas */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {editorMode === 'split' ? (
+          <div className="grid h-full w-full grid-cols-2 divide-x" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="folio-scroll h-full overflow-y-auto px-6 pb-28 pt-8">
               <textarea
                 ref={titleInputRef}
                 rows={1}
                 value={note.title}
                 maxLength={200}
                 onChange={(e) => onChangeTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    bodyRef.current?.focus();
-                  }
-                }}
                 placeholder="Untitled"
-                aria-label="Note title"
-                className="font-serif-editorial w-full resize-none overflow-hidden bg-transparent text-[2rem] leading-[1.2] font-medium tracking-tight outline-none placeholder:opacity-35 sm:text-[2.35rem]"
+                className="font-serif-editorial w-full resize-none overflow-hidden bg-transparent text-3xl font-medium tracking-tight outline-none placeholder:opacity-35"
                 style={{ color: 'var(--ink)' }}
               />
-
-              <div
-                className="my-5 h-px w-16"
-                style={{ backgroundColor: 'var(--border)' }}
-              />
-
+              <div className="my-4 h-px w-14" style={{ backgroundColor: 'var(--border)' }} />
               <textarea
                 ref={bodyRef}
                 value={note.content}
-                onChange={(e) => onChangeContent(e.target.value)}
+                onChange={handleBodyChange}
                 onKeyDown={handleBodyKeyDown}
-                placeholder="Start typing your note…"
-                aria-label="Note content"
-                className="w-full resize-none overflow-hidden bg-transparent text-[15.5px] leading-[1.82] outline-none placeholder:opacity-40"
-                style={{
-                  color: 'var(--ink)',
-                  minHeight: '360px',
+                onPaste={(e) => {
+                  const file = Array.from(e.clipboardData.files || []).find((f) =>
+                    f.type.startsWith('image/')
+                  );
+                  if (file) {
+                    e.preventDefault();
+                    void handleImageFile(file);
+                  }
                 }}
+                placeholder="Type here… or type / for commands"
+                className="w-full resize-none overflow-hidden bg-transparent text-[15px] leading-[1.8] outline-none placeholder:opacity-40"
+                style={{ color: 'var(--ink)', minHeight: '360px' }}
               />
-            </>
-          ) : (
-            <article>
-              <h1
-                className="font-serif-editorial text-[2rem] leading-[1.2] font-medium tracking-tight sm:text-[2.35rem]"
-                style={{
-                  color: note.title.trim() ? 'var(--ink)' : 'var(--ink-muted)',
-                }}
-              >
-                {note.title.trim() || 'Untitled'}
-              </h1>
-
-              <div
-                className="my-5 h-px w-16"
-                style={{ backgroundColor: 'var(--border)' }}
-              />
-
-              {note.content.trim() ? (
-                <div className="prose-folio">
-                  <ReactMarkdown
-                    remarkPlugins={[remarkGfm]}
-                    components={{
-                      a: ({ ...props }) => (
-                        <a
-                          {...props}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        />
-                      ),
-                      input: ({ type, checked, ...props }) => {
-                        if (type !== 'checkbox') {
-                          return <input type={type} {...props} />;
-                        }
-                        const idx = checkboxRenderCounter++;
-                        return (
-                          <input
-                            type="checkbox"
-                            checked={Boolean(checked)}
-                            onChange={() => {
-                              const next = toggleMarkdownCheckbox(
-                                note.content,
-                                idx
-                              );
-                              onChangeContent(next);
-                            }}
-                            aria-label={`Toggle task ${idx + 1}`}
-                          />
-                        );
-                      },
+            </div>
+            <div className="folio-scroll h-full overflow-y-auto px-7 pb-28 pt-8">
+              {renderMarkdownPreview()}
+            </div>
+          </div>
+        ) : (
+          <div className="folio-scroll flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-[740px] px-6 pb-28 pt-10 sm:px-10 sm:pt-12">
+              {editorMode === 'write' ? (
+                <>
+                  <textarea
+                    ref={titleInputRef}
+                    rows={1}
+                    value={note.title}
+                    maxLength={200}
+                    onChange={(e) => onChangeTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        bodyRef.current?.focus();
+                      }
                     }}
-                  >
-                    {note.content}
-                  </ReactMarkdown>
-                </div>
+                    placeholder="Untitled"
+                    aria-label="Note title"
+                    className="font-serif-editorial w-full resize-none overflow-hidden bg-transparent text-[2rem] leading-[1.2] font-medium tracking-tight outline-none placeholder:opacity-35 sm:text-[2.35rem]"
+                    style={{ color: 'var(--ink)' }}
+                  />
+
+                  {/* Tags row */}
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {note.tags.map((tag) => (
+                      <span
+                        key={tag.id}
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--bg-sidebar)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--ink-secondary)',
+                        }}
+                      >
+                        <Hash className="h-2.5 w-2.5" style={{ color: 'var(--accent)' }} />
+                        {tag.name}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeTags(
+                              note.tags
+                                .filter((t) => t.id !== tag.id)
+                                .map((t) => t.id)
+                            )
+                          }
+                          className="ml-0.5 rounded-full hover:text-[var(--danger)]"
+                          aria-label={`Remove tag ${tag.name}`}
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+
+                    {addingTag ? (
+                      <form onSubmit={handleAttachExistingOrNewTag} className="relative">
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={32}
+                          value={tagInput}
+                          onChange={(e) => setTagInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setTagInput('');
+                              setAddingTag(false);
+                            }
+                          }}
+                          onBlur={() => {
+                            setTimeout(() => setAddingTag(false), 140);
+                          }}
+                          placeholder="tag name…"
+                          className="h-6 w-28 rounded-full border px-2.5 text-[11px] outline-none"
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            borderColor: 'var(--accent)',
+                            color: 'var(--ink)',
+                          }}
+                        />
+                        {availableTagSuggestions.length > 0 && (
+                          <div
+                            className="absolute left-0 top-7 z-20 w-40 rounded-xl border p-1"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border)',
+                              boxShadow: 'var(--shadow-float)',
+                            }}
+                          >
+                            {availableTagSuggestions.slice(0, 6).map((sug) => (
+                              <button
+                                key={sug.id}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  onChangeTags([...note.tags.map((t) => t.id), sug.id]);
+                                  setTagInput('');
+                                  setAddingTag(false);
+                                }}
+                                className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs hover:bg-[var(--bg-hover)]"
+                                style={{ color: 'var(--ink)' }}
+                              >
+                                <Hash className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+                                {sug.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setAddingTag(true)}
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add tag
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    className="my-5 h-px w-16"
+                    style={{ backgroundColor: 'var(--border)' }}
+                  />
+
+                  <div className="relative">
+                    <textarea
+                      ref={bodyRef}
+                      value={note.content}
+                      onChange={handleBodyChange}
+                      onKeyDown={handleBodyKeyDown}
+                      onPaste={(e) => {
+                        const file = Array.from(e.clipboardData.files || []).find((f) =>
+                          f.type.startsWith('image/')
+                        );
+                        if (file) {
+                          e.preventDefault();
+                          void handleImageFile(file);
+                        }
+                      }}
+                      placeholder="Start typing your note… or press / for commands"
+                      aria-label="Note content"
+                      className="w-full resize-none overflow-hidden bg-transparent text-[15.5px] leading-[1.82] outline-none placeholder:opacity-40"
+                      style={{ color: 'var(--ink)', minHeight: '360px' }}
+                    />
+
+                    {/* Floating Slash Menu */}
+                    {slashState.open && filteredSlash.length > 0 && (
+                      <div
+                        className="animate-scale-in fixed bottom-16 left-1/2 z-40 w-64 -translate-x-1/2 rounded-2xl border p-1.5 sm:left-auto sm:right-auto sm:translate-x-0"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          boxShadow: 'var(--shadow-float)',
+                        }}
+                      >
+                        <div
+                          className="px-2.5 pb-1 pt-1 text-[10px] font-semibold tracking-wider uppercase"
+                          style={{ color: 'var(--ink-muted)' }}
+                        >
+                          Insert block
+                        </div>
+                        <div className="folio-scroll max-h-60 overflow-y-auto">
+                          {filteredSlash.map((cmd, idx) => {
+                            const Icon = cmd.icon;
+                            const active = idx === slashState.activeIdx;
+                            return (
+                              <button
+                                key={cmd.id}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => executeSlashCommand(cmd)}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
+                                style={{
+                                  backgroundColor: active
+                                    ? 'var(--bg-active)'
+                                    : 'transparent',
+                                  color: 'var(--ink)',
+                                }}
+                              >
+                                <span
+                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
+                                  style={{
+                                    backgroundColor: 'var(--bg-hover)',
+                                    color: active ? 'var(--accent)' : 'var(--ink-muted)',
+                                  }}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                </span>
+                                <div>
+                                  <div className="font-medium">{cmd.label}</div>
+                                  <div
+                                    className="text-[10.5px]"
+                                    style={{ color: 'var(--ink-muted)' }}
+                                  >
+                                    {cmd.hint}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
               ) : (
-                <p
-                  className="text-sm italic"
-                  style={{ color: 'var(--ink-muted)' }}
-                >
-                  This note is empty. Switch to Write to add content.
-                </p>
+                renderMarkdownPreview()
               )}
-            </article>
-          )}
-        </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Subtle status footer */}
       <footer
         className="flex h-9 shrink-0 items-center justify-between border-t px-4 text-[11px] sm:px-6"
-        style={{
-          borderColor: 'var(--border-subtle)',
-          color: 'var(--ink-muted)',
-        }}
+        style={{ borderColor: 'var(--border-subtle)', color: 'var(--ink-muted)' }}
       >
         <div className="flex items-center gap-3 tabular-nums">
           <span>
@@ -715,16 +1368,15 @@ export function NoteEditor({
           <span className="hidden sm:inline">{getReadingTimeLabel(words)}</span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="sm:hidden">
-            {saveState === 'saving'
-              ? 'Saving…'
-              : saveState === 'error'
-                ? 'Save failed'
-                : saveState === 'saved'
-                  ? 'Saved'
-                  : ''}
-          </span>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="hidden items-center gap-1 transition-colors hover:text-[var(--ink)] sm:inline-flex"
+          >
+            <History className="h-3 w-3" />
+            History
+          </button>
           <span className="hidden truncate sm:inline">
             Updated {formatFullDate(note.updatedAt)}
           </span>

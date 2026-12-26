@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Mail, WifiOff, X } from 'lucide-react';
 import { api, ApiError } from './lib/api';
 import { AuthScreen } from './components/AuthScreen';
 import { Sidebar } from './components/Sidebar';
@@ -7,6 +8,11 @@ import { NoteEditor } from './components/NoteEditor';
 import { PageModal } from './components/PageModal';
 import { ConfirmModal, DeletePageModal } from './components/ConfirmModal';
 import { AccountModal } from './components/AccountModal';
+import { CommandPalette } from './components/CommandPalette';
+import { TrashView } from './components/TrashView';
+import { VaultGate } from './components/VaultGate';
+import { VersionHistoryDrawer } from './components/VersionHistoryDrawer';
+import { NoteLockModal } from './components/NoteLockModal';
 import { ToastContainer } from './components/Toast';
 import { FolioLogo } from './components/Icons';
 import type {
@@ -16,6 +22,7 @@ import type {
   PageColor,
   PageIcon,
   SaveState,
+  Tag,
   ToastMessage,
   User,
   ViewSelection,
@@ -25,6 +32,11 @@ interface PendingSave {
   timer: ReturnType<typeof setTimeout> | null;
   dirty: Partial<Pick<Note, 'title' | 'content' | 'pageId'>>;
   version: number;
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
 const SAVE_DEBOUNCE_MS = 550;
@@ -38,9 +50,22 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(readInitialDark);
   const [authLoading, setAuthLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [verifyBannerDismissed, setVerifyBannerDismissed] = useState(false);
+  const [sendingVerify, setSendingVerify] = useState(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
 
   const [pages, setPages] = useState<Page[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [hiddenNotes, setHiddenNotes] = useState<Note[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [trashCount, setTrashCount] = useState(0);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
 
   const [view, setView] = useState<ViewSelection>({ kind: 'all' });
@@ -54,7 +79,10 @@ export default function App() {
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Modals
+  // Modals / overlays
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [lockModalNote, setLockModalNote] = useState<Note | null>(null);
   const [pageModal, setPageModal] = useState<{
     open: boolean;
     mode: 'create' | 'edit';
@@ -72,23 +100,6 @@ export default function App() {
   const activeNoteIdRef = useRef<string | null>(null);
   activeNoteIdRef.current = activeNoteId;
 
-  // Theme sync
-  const toggleTheme = useCallback(() => {
-    setIsDark((prev) => {
-      const next = !prev;
-      document.documentElement.classList.toggle('dark', next);
-      try {
-        localStorage.setItem('folio-theme', next ? 'dark' : 'light');
-      } catch {
-        // Ignore storage errors
-      }
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', next ? '#151513' : '#FAF9F6');
-      return next;
-    });
-  }, []);
-
-  // Toast helper
   const notify = useCallback(
     (message: string, tone: 'default' | 'success' | 'error' = 'default') => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -104,21 +115,77 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const toggleTheme = useCallback(() => {
+    setIsDark((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle('dark', next);
+      try {
+        localStorage.setItem('folio-theme', next ? 'dark' : 'light');
+      } catch {
+        // Ignore storage errors
+      }
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', next ? '#151513' : '#FAF9F6');
+      return next;
+    });
+  }, []);
+
+  // Capture PWA install prompt
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  const handleInstallPwa = useCallback(async () => {
+    if (!deferredInstallPrompt) return;
+    await deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === 'accepted') {
+      notify('Folio installed!', 'success');
+    }
+    setDeferredInstallPrompt(null);
+  }, [deferredInstallPrompt, notify]);
+
   const handleUnauthorized = useCallback(() => {
-    // Clear timers safely
     for (const entry of pendingSavesRef.current.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
     pendingSavesRef.current.clear();
     setUser(null);
+    setVaultUnlocked(false);
     setPages([]);
     setNotes([]);
+    setHiddenNotes([]);
+    setTags([]);
     setActiveNoteId(null);
     setSaveState('idle');
     notify('Your session expired. Please sign in again.', 'error');
   }, [notify]);
 
-  // Flush a specific note's pending changes immediately to the backend
+  const updateNoteInState = useCallback((updated: Note) => {
+    if (updated.isHidden) {
+      setNotes((prev) => prev.filter((n) => n.id !== updated.id));
+      setHiddenNotes((prev) => {
+        const exists = prev.some((n) => n.id === updated.id);
+        return exists
+          ? prev.map((n) => (n.id === updated.id ? updated : n))
+          : [updated, ...prev];
+      });
+    } else {
+      setHiddenNotes((prev) => prev.filter((n) => n.id !== updated.id));
+      setNotes((prev) => {
+        const exists = prev.some((n) => n.id === updated.id);
+        return exists
+          ? prev.map((n) => (n.id === updated.id ? updated : n))
+          : [updated, ...prev];
+      });
+    }
+  }, []);
+
   const flushNoteSave = useCallback(
     async (noteId: string, options?: { keepalive?: boolean }) => {
       const entry = pendingSavesRef.current.get(noteId);
@@ -146,26 +213,24 @@ export default function App() {
         const latest = pendingSavesRef.current.get(noteId);
 
         if (!latest || latest.version === versionAtSend) {
-          // No newer local edits occurred while request was in-flight
           pendingSavesRef.current.delete(noteId);
-          setNotes((prev) => prev.map((n) => (n.id === noteId ? saved : n)));
+          updateNoteInState(saved);
           if (activeNoteIdRef.current === noteId) {
             setSaveState('saved');
           }
         } else {
-          // Newer local edits exist; only sync updatedAt without clobbering text
-          setNotes((prev) =>
-            prev.map((n) =>
+          const patchTime = (list: Note[]) =>
+            list.map((n) =>
               n.id === noteId ? { ...n, updatedAt: saved.updatedAt } : n
-            )
-          );
+            );
+          setNotes(patchTime);
+          setHiddenNotes(patchTime);
         }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           handleUnauthorized();
           return;
         }
-        // Re-queue unsaved payload so nothing is lost
         const current = pendingSavesRef.current.get(noteId);
         if (current) {
           current.dirty = { ...payload, ...current.dirty };
@@ -181,7 +246,7 @@ export default function App() {
         }
       }
     },
-    [handleUnauthorized]
+    [handleUnauthorized, updateNoteInState]
   );
 
   const flushAllSaves = useCallback(
@@ -191,6 +256,24 @@ export default function App() {
     },
     [flushNoteSave]
   );
+
+  // Track online/offline & retry pending saves when back online
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      if (pendingSavesRef.current.size > 0) {
+        void flushAllSaves();
+        notify('Back online — syncing pending changes.', 'success');
+      }
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [flushAllSaves, notify]);
 
   const scheduleNoteSave = useCallback(
     (
@@ -202,7 +285,6 @@ export default function App() {
       if (existing?.timer) {
         clearTimeout(existing.timer);
       }
-
       const nextEntry: PendingSave = {
         timer: null,
         dirty: { ...(existing?.dirty ?? {}), ...patch },
@@ -225,7 +307,6 @@ export default function App() {
     [flushNoteSave]
   );
 
-  // Flush unsaved notes on tab close / reload
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (pendingSavesRef.current.size > 0) {
@@ -238,22 +319,41 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [flushAllSaves]);
 
-  // Load workspace data once authenticated
+  const loadHiddenNotes = useCallback(async () => {
+    try {
+      const { notes: hidden } = await api.notes.list({ hidden: true });
+      setHiddenNotes(hidden);
+    } catch {
+      setHiddenNotes([]);
+    }
+  }, []);
+
+  const loadTrashCount = useCallback(async () => {
+    try {
+      const { pages: tp, notes: tn } = await api.trash.list();
+      setTrashCount(tp.length + tn.length);
+    } catch {
+      // Non-critical
+    }
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     setWorkspaceLoading(true);
     try {
-      const [pagesRes, notesRes] = await Promise.all([
+      const [pagesRes, notesRes, tagsRes] = await Promise.all([
         api.pages.list(),
         api.notes.list({ sort: 'updated' }),
+        api.tags.list(),
       ]);
       setPages(pagesRes.pages);
       setNotes(notesRes.notes);
-      setActiveNoteId((prev) =>
-        prev && notesRes.notes.some((n) => n.id === prev)
-          ? prev
-          : notesRes.notes[0]?.id ?? null
-      );
+      setTags(tagsRes.tags);
+      setActiveNoteId((prev) => {
+        if (prev && notesRes.notes.some((n) => n.id === prev)) return prev;
+        return notesRes.notes[0]?.id ?? null;
+      });
       setSaveState('idle');
+      void loadTrashCount();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         handleUnauthorized();
@@ -266,16 +366,53 @@ export default function App() {
     } finally {
       setWorkspaceLoading(false);
     }
-  }, [handleUnauthorized, notify]);
+  }, [handleUnauthorized, loadTrashCount, notify]);
+
+  // Handle ?verify= and ?reset= links cleanly on initial load
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const verify = params.get('verify');
+    const reset = params.get('reset');
+
+    if (reset) {
+      setResetToken(reset);
+    }
+
+    if (verify) {
+      api.auth
+        .verifyEmail(verify)
+        .then(() => {
+          setUser((u) => (u ? { ...u, emailVerified: true } : u));
+          notify('Email verified successfully!', 'success');
+        })
+        .catch((err) => {
+          notify(
+            err instanceof Error ? err.message : 'Verification link is invalid or expired.',
+            'error'
+          );
+        })
+        .finally(() => {
+          params.delete('verify');
+          const next = params.toString();
+          window.history.replaceState(
+            {},
+            '',
+            `${window.location.pathname}${next ? `?${next}` : ''}`
+          );
+        });
+    }
+  }, [notify]);
 
   // Initial session check
   useEffect(() => {
     let cancelled = false;
     api.auth
       .me()
-      .then(({ user: sessionUser }) => {
+      .then((res) => {
         if (cancelled) return;
-        setUser(sessionUser);
+        setUser(res.user);
+        setEmailConfigured(Boolean(res.emailConfigured));
+        setVaultUnlocked(Boolean(res.vaultUnlocked));
       })
       .catch(() => {
         if (cancelled) return;
@@ -295,23 +432,37 @@ export default function App() {
     }
   }, [user?.id]);
 
-  // Keep page note counts always accurate from live notes state
+  useEffect(() => {
+    if (user && vaultUnlocked) {
+      void loadHiddenNotes();
+    } else {
+      setHiddenNotes([]);
+    }
+  }, [user?.id, vaultUnlocked, loadHiddenNotes]);
+
+  // Live derived counts
   const pagesWithCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const note of notes) {
       counts.set(note.pageId, (counts.get(note.pageId) ?? 0) + 1);
     }
-    return pages.map((p) => ({
-      ...p,
-      noteCount: counts.get(p.id) ?? 0,
-    }));
+    return pages.map((p) => ({ ...p, noteCount: counts.get(p.id) ?? 0 }));
   }, [pages, notes]);
 
-  const pagesById = useMemo(() => {
-    const map = new Map<string, Page>();
-    for (const p of pagesWithCounts) map.set(p.id, p);
-    return map;
-  }, [pagesWithCounts]);
+  const tagsWithCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of notes) {
+      for (const t of note.tags || []) {
+        counts.set(t.id, (counts.get(t.id) ?? 0) + 1);
+      }
+    }
+    return tags.map((t) => ({ ...t, noteCount: counts.get(t.id) ?? 0 }));
+  }, [tags, notes]);
+
+  const pagesById = useMemo(
+    () => new Map(pagesWithCounts.map((p) => [p.id, p])),
+    [pagesWithCounts]
+  );
 
   const pinnedCount = useMemo(
     () => notes.filter((n) => n.isPinned).length,
@@ -320,22 +471,27 @@ export default function App() {
 
   const currentPage =
     view.kind === 'page' ? pagesById.get(view.pageId) ?? null : null;
+  const currentTag =
+    view.kind === 'tag'
+      ? tagsWithCounts.find((t) => t.id === view.tagId) ?? null
+      : null;
 
-  // Filtered & sorted notes list
   const visibleNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    let list = notes;
+    let list = view.kind === 'hidden' && !q ? hiddenNotes : notes;
 
     if (q) {
       list = list.filter(
         (n) =>
           n.title.toLowerCase().includes(q) ||
-          n.content.toLowerCase().includes(q)
+          (!n.isLocked && n.content.toLowerCase().includes(q))
       );
     } else if (view.kind === 'pinned') {
       list = list.filter((n) => n.isPinned);
     } else if (view.kind === 'page') {
       list = list.filter((n) => n.pageId === view.pageId);
+    } else if (view.kind === 'tag') {
+      list = list.filter((n) => n.tags?.some((t) => t.id === view.tagId));
     }
 
     return [...list].sort((a, b) => {
@@ -350,12 +506,16 @@ export default function App() {
       }
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [notes, view, searchQuery, sort]);
+  }, [notes, hiddenNotes, view, searchQuery, sort]);
 
-  const activeNote = useMemo(
-    () => notes.find((n) => n.id === activeNoteId) ?? null,
-    [notes, activeNoteId]
-  );
+  const activeNote = useMemo(() => {
+    if (!activeNoteId) return null;
+    return (
+      notes.find((n) => n.id === activeNoteId) ??
+      (vaultUnlocked ? hiddenNotes.find((n) => n.id === activeNoteId) : null) ??
+      null
+    );
+  }, [notes, hiddenNotes, activeNoteId, vaultUnlocked]);
 
   // Handlers
   const handleSelectView = useCallback(
@@ -376,14 +536,13 @@ export default function App() {
       }
       setActiveNoteId(noteId);
       setMobilePane('editor');
-      setSaveState(
-        pendingSavesRef.current.has(noteId) ? 'saving' : 'idle'
-      );
+      setSaveState(pendingSavesRef.current.has(noteId) ? 'saving' : 'idle');
     },
     [activeNoteId, flushNoteSave]
   );
 
   const handleCreateNote = useCallback(async () => {
+    const isHidden = view.kind === 'hidden' && vaultUnlocked;
     const targetPageId =
       view.kind === 'page' && pagesById.has(view.pageId)
         ? view.pageId
@@ -401,35 +560,31 @@ export default function App() {
         pageId: targetPageId,
         title: '',
         content: '',
+        isHidden,
+        tagIds: view.kind === 'tag' ? [view.tagId] : undefined,
       });
-      setNotes((prev) => [note, ...prev]);
-      if (view.kind === 'pinned') {
+      updateNoteInState(note);
+      if (view.kind === 'pinned' || view.kind === 'trash') {
         setView({ kind: 'page', pageId: targetPageId });
       }
-      if (searchQuery) {
-        setSearchQuery('');
-      }
+      if (searchQuery) setSearchQuery('');
       setActiveNoteId(note.id);
       setMobilePane('editor');
       setSaveState('saved');
       requestAnimationFrame(() => titleInputRef.current?.focus());
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        handleUnauthorized();
-      } else {
-        notify(
-          err instanceof Error ? err.message : 'Could not create note.',
-          'error'
-        );
-      }
+      if (err instanceof ApiError && err.status === 401) handleUnauthorized();
+      else notify(err instanceof Error ? err.message : 'Could not create note.', 'error');
     }
   }, [
     view,
+    vaultUnlocked,
     pagesById,
     pages,
     activeNoteId,
     searchQuery,
     flushNoteSave,
+    updateNoteInState,
     handleUnauthorized,
     notify,
   ]);
@@ -438,11 +593,12 @@ export default function App() {
     (value: string) => {
       if (!activeNoteId) return;
       const now = new Date().toISOString();
-      setNotes((prev) =>
-        prev.map((n) =>
+      const apply = (list: Note[]) =>
+        list.map((n) =>
           n.id === activeNoteId ? { ...n, title: value, updatedAt: now } : n
-        )
-      );
+        );
+      setNotes(apply);
+      setHiddenNotes(apply);
       scheduleNoteSave(activeNoteId, { title: value });
     },
     [activeNoteId, scheduleNoteSave]
@@ -452,104 +608,201 @@ export default function App() {
     (value: string) => {
       if (!activeNoteId) return;
       const now = new Date().toISOString();
-      setNotes((prev) =>
-        prev.map((n) =>
+      const apply = (list: Note[]) =>
+        list.map((n) =>
           n.id === activeNoteId ? { ...n, content: value, updatedAt: now } : n
-        )
-      );
+        );
+      setNotes(apply);
+      setHiddenNotes(apply);
       scheduleNoteSave(activeNoteId, { content: value });
     },
     [activeNoteId, scheduleNoteSave]
   );
 
-  const handleMoveToPage = useCallback(
-    (targetPageId: string) => {
-      if (!activeNote || activeNote.pageId === targetPageId) return;
+  const handleChangeTags = useCallback(
+    async (tagIds: string[]) => {
+      if (!activeNote) return;
+      try {
+        const { note: saved } = await api.notes.update(activeNote.id, { tagIds });
+        updateNoteInState(saved);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not update tags.', 'error');
+      }
+    },
+    [activeNote, updateNoteInState, notify]
+  );
+
+  const handleCreateTag = useCallback(
+    async (name: string): Promise<Tag | null> => {
+      try {
+        const palette: PageColor[] = [
+          'sage',
+          'terracotta',
+          'amber',
+          'ocean',
+          'plum',
+          'rose',
+          'slate',
+        ];
+        const color = palette[tags.length % palette.length];
+        const { tag } = await api.tags.create({ name, color });
+        setTags((prev) =>
+          prev.some((t) => t.id === tag.id) ? prev : [...prev, tag].sort((a, b) => a.name.localeCompare(b.name))
+        );
+        return tag;
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not create tag.', 'error');
+        return null;
+      }
+    },
+    [tags.length, notify]
+  );
+
+  const handleDeleteTag = useCallback(
+    async (tag: Tag) => {
+      try {
+        await api.tags.remove(tag.id);
+        setTags((prev) => prev.filter((t) => t.id !== tag.id));
+        const strip = (list: Note[]) =>
+          list.map((n) => ({ ...n, tags: n.tags.filter((t) => t.id !== tag.id) }));
+        setNotes(strip);
+        setHiddenNotes(strip);
+        if (view.kind === 'tag' && view.tagId === tag.id) {
+          setView({ kind: 'all' });
+        }
+        notify(`Removed tag #${tag.name}.`, 'success');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not remove tag.', 'error');
+      }
+    },
+    [view, notify]
+  );
+
+  const handleMoveNoteToPage = useCallback(
+    async (noteId: string, targetPageId: string) => {
+      const target = notes.find((n) => n.id === noteId);
+      if (!target || target.pageId === targetPageId) return;
       const targetPage = pagesById.get(targetPageId);
       const now = new Date().toISOString();
       setNotes((prev) =>
         prev.map((n) =>
-          n.id === activeNote.id
-            ? { ...n, pageId: targetPageId, updatedAt: now }
-            : n
+          n.id === noteId ? { ...n, pageId: targetPageId, updatedAt: now } : n
         )
       );
-      scheduleNoteSave(activeNote.id, { pageId: targetPageId }, true);
-      if (targetPage) {
-        notify(`Moved to “${targetPage.title}”.`, 'success');
-      }
+      scheduleNoteSave(noteId, { pageId: targetPageId }, true);
+      if (targetPage) notify(`Moved to “${targetPage.title}”.`, 'success');
     },
-    [activeNote, pagesById, scheduleNoteSave, notify]
+    [notes, pagesById, scheduleNoteSave, notify]
   );
 
   const handleTogglePin = useCallback(
     async (note: Note) => {
       const nextPinned = !note.isPinned;
       setNotes((prev) =>
-        prev.map((n) =>
-          n.id === note.id ? { ...n, isPinned: nextPinned } : n
-        )
+        prev.map((n) => (n.id === note.id ? { ...n, isPinned: nextPinned } : n))
       );
       try {
-        const { note: saved } = await api.notes.update(note.id, {
-          isPinned: nextPinned,
-        });
-        setNotes((prev) =>
-          prev.map((n) =>
-            n.id === note.id ? { ...n, isPinned: saved.isPinned } : n
-          )
-        );
+        const { note: saved } = await api.notes.update(note.id, { isPinned: nextPinned });
+        updateNoteInState(saved);
       } catch (err) {
-        // Revert on error
         setNotes((prev) =>
-          prev.map((n) =>
-            n.id === note.id ? { ...n, isPinned: !nextPinned } : n
-          )
+          prev.map((n) => (n.id === note.id ? { ...n, isPinned: !nextPinned } : n))
         );
-        if (err instanceof ApiError && err.status === 401) {
-          handleUnauthorized();
-        } else {
-          notify('Could not update pin state.', 'error');
-        }
+        if (err instanceof ApiError && err.status === 401) handleUnauthorized();
+        else notify('Could not update pin state.', 'error');
       }
     },
-    [handleUnauthorized, notify]
+    [updateNoteInState, handleUnauthorized, notify]
   );
+
+  const handleToggleHidden = useCallback(async () => {
+    if (!activeNote) return;
+    if (!vaultUnlocked) {
+      setView({ kind: 'hidden' });
+      notify('Unlock or set up your Hidden Vault passkey first.', 'default');
+      return;
+    }
+    await flushNoteSave(activeNote.id);
+    try {
+      const nextHidden = !activeNote.isHidden;
+      const { note: saved } = await api.notes.update(activeNote.id, {
+        isHidden: nextHidden,
+      });
+      updateNoteInState(saved);
+      notify(
+        nextHidden ? 'Note moved to Hidden Vault.' : 'Note restored from Hidden Vault.',
+        'success'
+      );
+      if (nextHidden && view.kind !== 'hidden') {
+        const fallback = notes.find((n) => n.id !== activeNote.id) ?? null;
+        setActiveNoteId(fallback?.id ?? null);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update note visibility.', 'error');
+    }
+  }, [activeNote, vaultUnlocked, flushNoteSave, updateNoteInState, view.kind, notes, notify]);
+
+  const handleLockNoteNow = useCallback(async () => {
+    if (!activeNote) return;
+    await flushNoteSave(activeNote.id);
+    try {
+      await api.notes.lockNow(activeNote.id);
+      const lockIt = (list: Note[]) =>
+        list.map((n) =>
+          n.id === activeNote.id ? { ...n, isLocked: true, content: '' } : n
+        );
+      setNotes(lockIt);
+      setHiddenNotes(lockIt);
+      notify('Note locked.', 'success');
+    } catch {
+      notify('Could not lock note.', 'error');
+    }
+  }, [activeNote, flushNoteSave, notify]);
+
+  const handleLockVault = useCallback(async () => {
+    await flushAllSaves();
+    try {
+      await api.auth.vaultLock();
+    } catch {
+      // Ignore
+    }
+    setVaultUnlocked(false);
+    setHiddenNotes([]);
+    if (activeNote?.isHidden) setActiveNoteId(null);
+    notify('Hidden Vault locked.', 'success');
+  }, [flushAllSaves, activeNote?.isHidden, notify]);
 
   const handleConfirmDeleteNote = useCallback(async () => {
     if (!deletingNote) return;
     setDeletingNoteBusy(true);
     const id = deletingNote.id;
 
-    // Cancel pending debounced save for deleted note
     const pending = pendingSavesRef.current.get(id);
     if (pending?.timer) clearTimeout(pending.timer);
     pendingSavesRef.current.delete(id);
 
     try {
       await api.notes.remove(id);
-      const remaining = notes.filter((n) => n.id !== id);
-      setNotes(remaining);
+      if (deletingNote.isHidden) {
+        setHiddenNotes((prev) => prev.filter((n) => n.id !== id));
+      } else {
+        setNotes((prev) => prev.filter((n) => n.id !== id));
+      }
+      setTrashCount((c) => c + 1);
       if (activeNoteId === id) {
-        const fallback = visibleNotes.find((n) => n.id !== id) ?? remaining[0] ?? null;
+        const fallback = visibleNotes.find((n) => n.id !== id) ?? null;
         setActiveNoteId(fallback?.id ?? null);
         if (!fallback) setMobilePane('list');
       }
       setDeletingNote(null);
-      notify('Note deleted.', 'success');
+      notify('Moved to Trash (recoverable for 30 days).', 'success');
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        handleUnauthorized();
-      } else {
-        notify(
-          err instanceof Error ? err.message : 'Could not delete note.',
-          'error'
-        );
-      }
+      if (err instanceof ApiError && err.status === 401) handleUnauthorized();
+      else notify(err instanceof Error ? err.message : 'Could not delete note.', 'error');
     } finally {
       setDeletingNoteBusy(false);
     }
-  }, [deletingNote, notes, visibleNotes, activeNoteId, handleUnauthorized, notify]);
+  }, [deletingNote, activeNoteId, visibleNotes, handleUnauthorized, notify]);
 
   const handleSavePage = useCallback(
     async (payload: { title: string; icon: PageIcon; color: PageColor }) => {
@@ -569,67 +822,97 @@ export default function App() {
     [pageModal, notify]
   );
 
+  const handleReorderPages = useCallback(
+    async (orderedIds: string[]) => {
+      const byId = new Map(pages.map((p) => [p.id, p]));
+      const reordered = orderedIds
+        .map((id, idx) => {
+          const p = byId.get(id);
+          return p ? { ...p, sortOrder: idx } : null;
+        })
+        .filter((p): p is Page => Boolean(p));
+
+      setPages(reordered);
+      try {
+        await api.pages.reorder(orderedIds);
+      } catch {
+        notify('Could not save page order.', 'error');
+        void loadWorkspace();
+      }
+    },
+    [pages, loadWorkspace, notify]
+  );
+
   const handleConfirmDeletePage = useCallback(
     async (moveToPageId?: string) => {
       if (!deletingPage) return;
       setDeletingPageBusy(true);
       await flushAllSaves();
-
       const deletedId = deletingPage.id;
       try {
         await api.pages.remove(deletedId, moveToPageId);
-
         setPages((prev) => prev.filter((p) => p.id !== deletedId));
-        setNotes((prev) => {
-          if (moveToPageId) {
-            return prev.map((n) =>
-              n.pageId === deletedId ? { ...n, pageId: moveToPageId } : n
-            );
-          }
-          return prev.filter((n) => n.pageId !== deletedId);
-        });
-
+        setNotes((prev) =>
+          moveToPageId
+            ? prev.map((n) => (n.pageId === deletedId ? { ...n, pageId: moveToPageId } : n))
+            : prev.filter((n) => n.pageId !== deletedId)
+        );
+        setTrashCount((c) => c + 1);
         if (moveToPageId) {
           setView({ kind: 'page', pageId: moveToPageId });
-          notify('Notes moved and page deleted.', 'success');
+          notify('Notes moved and page moved to Trash.', 'success');
         } else {
           if (view.kind === 'page' && view.pageId === deletedId) {
             setView({ kind: 'all' });
           }
           if (activeNote && activeNote.pageId === deletedId) {
-            const nextNote = notes.find((n) => n.pageId !== deletedId) ?? null;
-            setActiveNoteId(nextNote?.id ?? null);
+            setActiveNoteId(null);
           }
-          notify(`Deleted page “${deletingPage.title}”.`, 'success');
+          notify(`Moved “${deletingPage.title}” to Trash.`, 'success');
         }
         setDeletingPage(null);
+        void loadTrashCount();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          handleUnauthorized();
-        } else {
-          notify(
-            err instanceof Error ? err.message : 'Could not delete page.',
-            'error'
-          );
-        }
+        if (err instanceof ApiError && err.status === 401) handleUnauthorized();
+        else notify(err instanceof Error ? err.message : 'Could not delete page.', 'error');
       } finally {
         setDeletingPageBusy(false);
       }
     },
-    [deletingPage, view, activeNote, notes, flushAllSaves, handleUnauthorized, notify]
+    [deletingPage, view, activeNote, flushAllSaves, loadTrashCount, handleUnauthorized, notify]
   );
+
+  const handleSendBannerVerify = async () => {
+    setSendingVerify(true);
+    try {
+      const res = await api.auth.sendVerification();
+      if (res.delivered) {
+        notify('Verification email sent! Check your inbox.', 'success');
+      } else {
+        notify('Add RESEND_API_KEY in Render to send verification emails.', 'default');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not send email.', 'error');
+    } finally {
+      setSendingVerify(false);
+    }
+  };
 
   const handleSignOut = useCallback(async () => {
     await flushAllSaves();
     try {
       await api.auth.logout();
     } catch {
-      // Clear local session regardless
+      // Clear local state regardless
     }
     setAccountOpen(false);
     setUser(null);
+    setVaultUnlocked(false);
     setPages([]);
     setNotes([]);
+    setHiddenNotes([]);
+    setTags([]);
+    setTrashCount(0);
     setActiveNoteId(null);
     setView({ kind: 'all' });
     setSearchQuery('');
@@ -643,8 +926,11 @@ export default function App() {
     pendingSavesRef.current.clear();
     setAccountOpen(false);
     setUser(null);
+    setVaultUnlocked(false);
     setPages([]);
     setNotes([]);
+    setHiddenNotes([]);
+    setTags([]);
     setActiveNoteId(null);
     setView({ kind: 'all' });
     notify('Your account has been permanently deleted.', 'default');
@@ -657,11 +943,9 @@ export default function App() {
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
-      if (mod && key === 'k') {
+      if (mod && (key === 'k' || key === 'p')) {
         e.preventDefault();
-        setFocusMode(false);
-        setMobileSidebarOpen(true);
-        requestAnimationFrame(() => searchInputRef.current?.focus());
+        setPaletteOpen((v) => !v);
         return;
       }
 
@@ -683,7 +967,17 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'Escape' && focusMode && !pageModal.open && !deletingPage && !deletingNote && !accountOpen) {
+      if (
+        e.key === 'Escape' &&
+        focusMode &&
+        !paletteOpen &&
+        !historyOpen &&
+        !lockModalNote &&
+        !pageModal.open &&
+        !deletingPage &&
+        !deletingNote &&
+        !accountOpen
+      ) {
         setFocusMode(false);
       }
     };
@@ -693,6 +987,9 @@ export default function App() {
     user,
     activeNoteId,
     focusMode,
+    paletteOpen,
+    historyOpen,
+    lockModalNote,
     pageModal.open,
     deletingPage,
     deletingNote,
@@ -702,7 +999,6 @@ export default function App() {
     notify,
   ]);
 
-  // Initial auth loading splash
   if (authLoading) {
     return (
       <div
@@ -711,10 +1007,7 @@ export default function App() {
       >
         <div className="flex flex-col items-center gap-3">
           <FolioLogo className="h-9 w-9 animate-pulse" />
-          <span
-            className="font-serif-editorial text-lg"
-            style={{ color: 'var(--ink-muted)' }}
-          >
+          <span className="font-serif-editorial text-lg" style={{ color: 'var(--ink-muted)' }}>
             Folio
           </span>
         </div>
@@ -722,15 +1015,28 @@ export default function App() {
     );
   }
 
-  // Unauthenticated gate
-  if (!user) {
+  if (!user || resetToken) {
     return (
       <>
         <AuthScreen
           isDark={isDark}
+          resetToken={resetToken}
+          onClearResetToken={() => {
+            setResetToken(null);
+            const params = new URLSearchParams(window.location.search);
+            params.delete('reset');
+            const next = params.toString();
+            window.history.replaceState(
+              {},
+              '',
+              `${window.location.pathname}${next ? `?${next}` : ''}`
+            );
+          }}
           onToggleTheme={toggleTheme}
-          onAuthenticated={(signedInUser, isNew) => {
+          onAuthenticated={(signedInUser, isNew, configured) => {
             setUser(signedInUser);
+            if (configured !== undefined) setEmailConfigured(configured);
+            setVaultUnlocked(false);
             setView({ kind: 'all' });
             setSearchQuery('');
             if (isNew) {
@@ -747,114 +1053,259 @@ export default function App() {
     ? pagesWithCounts.filter((p) => p.id !== deletingPage.id)
     : [];
 
+  const showVerifyBanner =
+    !user.emailVerified && emailConfigured && !verifyBannerDismissed;
+
   return (
-    <div
-      className="flex h-full w-full overflow-hidden"
-      style={{ backgroundColor: 'var(--bg)' }}
-    >
-      {/* Left Sidebar (Pages) */}
-      {!focusMode && (
-        <Sidebar
-          user={user}
-          pages={pagesWithCounts}
-          totalNotesCount={notes.length}
-          pinnedNotesCount={pinnedCount}
-          view={view}
-          searchQuery={searchQuery}
-          isDark={isDark}
-          mobileOpen={mobileSidebarOpen}
-          searchInputRef={searchInputRef}
-          onCloseMobile={() => setMobileSidebarOpen(false)}
-          onSelectView={handleSelectView}
-          onSearchChange={(q) => {
-            setSearchQuery(q);
-            if (q.trim()) setMobilePane('list');
-          }}
-          onCreatePage={() =>
-            setPageModal({ open: true, mode: 'create', page: null })
-          }
-          onEditPage={(page) =>
-            setPageModal({ open: true, mode: 'edit', page })
-          }
-          onDeletePage={(page) => setDeletingPage(page)}
-          onToggleTheme={toggleTheme}
-          onOpenAccount={() => setAccountOpen(true)}
-        />
+    <div className="flex h-full w-full flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)' }}>
+      {/* Offline banner */}
+      {!isOnline && (
+        <div
+          className="flex shrink-0 items-center justify-center gap-2 px-4 py-1.5 text-xs font-medium"
+          style={{ backgroundColor: 'var(--danger)', color: '#fff' }}
+        >
+          <WifiOff className="h-3.5 w-3.5" />
+          You&apos;re offline — edits stay queued and will sync automatically when reconnected.
+        </div>
       )}
 
-      {/* Middle Notes Column */}
-      {!focusMode && (
+      {/* Email verification nudge (only when email delivery is configured) */}
+      {showVerifyBanner && (
         <div
-          className={`h-full w-full md:w-auto ${
-            mobilePane === 'editor' ? 'hidden md:flex' : 'flex'
-          }`}
+          className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 text-xs"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--border)',
+            color: 'var(--ink)',
+          }}
         >
-          <NotesList
-            notes={visibleNotes}
-            pagesById={pagesById}
-            activeNoteId={activeNoteId}
-            currentPage={currentPage}
+          <div className="flex items-center gap-2">
+            <Mail className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span>
+              Verify <strong>{user.email}</strong> to enable password resets.
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSendBannerVerify()}
+              disabled={sendingVerify}
+              className="font-semibold underline hover:opacity-80 disabled:opacity-60"
+              style={{ color: 'var(--accent)' }}
+            >
+              {sendingVerify ? 'Sending…' : 'Resend link'}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVerifyBannerDismissed(true)}
+            aria-label="Dismiss banner"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main 3-pane workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {!focusMode && (
+          <Sidebar
+            user={user}
+            pages={pagesWithCounts}
+            tags={tagsWithCounts}
+            totalNotesCount={notes.length}
+            pinnedNotesCount={pinnedCount}
+            trashCount={trashCount}
+            vaultUnlocked={vaultUnlocked}
             view={view}
             searchQuery={searchQuery}
-            sort={sort}
             isDark={isDark}
-            canCreateNote={pages.length > 0}
-            onOpenSidebar={() => setMobileSidebarOpen(true)}
-            onSelectNote={handleSelectNote}
-            onCreateNote={handleCreateNote}
-            onTogglePin={handleTogglePin}
-            onDeleteNote={(note) => setDeletingNote(note)}
+            mobileOpen={mobileSidebarOpen}
+            searchInputRef={searchInputRef}
+            onCloseMobile={() => setMobileSidebarOpen(false)}
+            onSelectView={handleSelectView}
+            onSearchChange={(q) => {
+              setSearchQuery(q);
+              if (q.trim()) setMobilePane('list');
+            }}
+            onOpenPalette={() => setPaletteOpen(true)}
+            onCreatePage={() =>
+              setPageModal({ open: true, mode: 'create', page: null })
+            }
             onEditPage={(page) =>
               setPageModal({ open: true, mode: 'edit', page })
             }
             onDeletePage={(page) => setDeletingPage(page)}
-            onSortChange={setSort}
-            onClearSearch={() => setSearchQuery('')}
-          />
-        </div>
-      )}
-
-      {/* Right Editor Pane */}
-      <div
-        className={`h-full min-w-0 flex-1 ${
-          mobilePane === 'list' && !focusMode ? 'hidden md:flex' : 'flex'
-        }`}
-      >
-        {workspaceLoading && notes.length === 0 && pages.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center">
-            <span className="text-sm" style={{ color: 'var(--ink-muted)' }}>
-              Loading your workspace…
-            </span>
-          </div>
-        ) : (
-          <NoteEditor
-            note={activeNote}
-            pages={pagesWithCounts}
-            saveState={saveState}
-            isDark={isDark}
-            focusMode={focusMode}
-            canCreateNote={pages.length > 0}
-            titleInputRef={titleInputRef}
-            onChangeTitle={handleChangeTitle}
-            onChangeContent={handleChangeContent}
-            onMoveToPage={handleMoveToPage}
-            onTogglePin={() => activeNote && void handleTogglePin(activeNote)}
-            onDeleteNote={() => activeNote && setDeletingNote(activeNote)}
-            onRetrySave={() => activeNote && void flushNoteSave(activeNote.id)}
-            onToggleFocusMode={() => setFocusMode((v) => !v)}
-            onBackToList={() => {
-              if (activeNoteId) void flushNoteSave(activeNoteId);
-              setMobilePane('list');
+            onReorderPages={(ids) => void handleReorderPages(ids)}
+            onDropNoteOnPage={(noteId, pageId) => void handleMoveNoteToPage(noteId, pageId)}
+            onCreateTag={async (name) => {
+              await handleCreateTag(name);
             }}
-            onCreateNote={handleCreateNote}
-            onCreatePage={() =>
-              setPageModal({ open: true, mode: 'create', page: null })
-            }
+            onDeleteTag={(t) => void handleDeleteTag(t)}
+            onToggleTheme={toggleTheme}
+            onOpenAccount={() => setAccountOpen(true)}
           />
+        )}
+
+        {/* Trash View */}
+        {view.kind === 'trash' && !searchQuery.trim() ? (
+          <TrashView
+            isDark={isDark}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onChanged={() => {
+              void loadWorkspace();
+              if (vaultUnlocked) void loadHiddenNotes();
+            }}
+            onNotify={notify}
+          />
+        ) : view.kind === 'hidden' && !searchQuery.trim() && !vaultUnlocked ? (
+          <VaultGate
+            hasPasskey={user.hasVaultPasskey}
+            onUnlocked={(hasPasskeyNow) => {
+              setUser((u) => (u ? { ...u, hasVaultPasskey: hasPasskeyNow } : u));
+              setVaultUnlocked(true);
+              void loadHiddenNotes();
+            }}
+          />
+        ) : (
+          <>
+            {!focusMode && (
+              <div
+                className={`h-full w-full md:w-auto ${
+                  mobilePane === 'editor' ? 'hidden md:flex' : 'flex'
+                }`}
+              >
+                <NotesList
+                  notes={visibleNotes}
+                  pagesById={pagesById}
+                  activeNoteId={activeNoteId}
+                  currentPage={currentPage}
+                  currentTag={currentTag}
+                  view={view}
+                  searchQuery={searchQuery}
+                  sort={sort}
+                  isDark={isDark}
+                  canCreateNote={pages.length > 0}
+                  onOpenSidebar={() => setMobileSidebarOpen(true)}
+                  onSelectNote={handleSelectNote}
+                  onCreateNote={() => void handleCreateNote()}
+                  onTogglePin={(n) => void handleTogglePin(n)}
+                  onDeleteNote={(n) => setDeletingNote(n)}
+                  onEditPage={(page) =>
+                    setPageModal({ open: true, mode: 'edit', page })
+                  }
+                  onDeletePage={(page) => setDeletingPage(page)}
+                  onLockVault={() => void handleLockVault()}
+                  onSortChange={setSort}
+                  onClearSearch={() => setSearchQuery('')}
+                />
+              </div>
+            )}
+
+            <div
+              className={`h-full min-w-0 flex-1 ${
+                mobilePane === 'list' && !focusMode ? 'hidden md:flex' : 'flex'
+              }`}
+            >
+              {workspaceLoading && notes.length === 0 && pages.length === 0 ? (
+                <div className="flex flex-1 items-center justify-center">
+                  <span className="text-sm" style={{ color: 'var(--ink-muted)' }}>
+                    Loading your workspace…
+                  </span>
+                </div>
+              ) : (
+                <NoteEditor
+                  note={activeNote}
+                  pages={pagesWithCounts}
+                  allTags={tagsWithCounts}
+                  saveState={saveState}
+                  isDark={isDark}
+                  focusMode={focusMode}
+                  canCreateNote={pages.length > 0}
+                  titleInputRef={titleInputRef}
+                  onChangeTitle={handleChangeTitle}
+                  onChangeContent={handleChangeContent}
+                  onChangeTags={(ids) => void handleChangeTags(ids)}
+                  onCreateTag={handleCreateTag}
+                  onMoveToPage={(pid) =>
+                    activeNote && void handleMoveNoteToPage(activeNote.id, pid)
+                  }
+                  onTogglePin={() => activeNote && void handleTogglePin(activeNote)}
+                  onToggleHidden={() => void handleToggleHidden()}
+                  onOpenLockModal={() => activeNote && setLockModalNote(activeNote)}
+                  onLockNoteNow={() => void handleLockNoteNow()}
+                  onNoteUnlocked={(unlocked) => updateNoteInState(unlocked)}
+                  onOpenHistory={() => setHistoryOpen(true)}
+                  onDeleteNote={() => activeNote && setDeletingNote(activeNote)}
+                  onRetrySave={() => activeNote && void flushNoteSave(activeNote.id)}
+                  onToggleFocusMode={() => setFocusMode((v) => !v)}
+                  onBackToList={() => {
+                    if (activeNoteId) void flushNoteSave(activeNoteId);
+                    setMobilePane('list');
+                  }}
+                  onCreateNote={() => void handleCreateNote()}
+                  onCreatePage={() =>
+                    setPageModal({ open: true, mode: 'create', page: null })
+                  }
+                  onNotify={notify}
+                />
+              )}
+            </div>
+          </>
         )}
       </div>
 
-      {/* Modals */}
+      {/* Modals & Drawers */}
+      <CommandPalette
+        open={paletteOpen}
+        notes={notes}
+        pages={pagesWithCounts}
+        tags={tagsWithCounts}
+        isDark={isDark}
+        onClose={() => setPaletteOpen(false)}
+        onSelectNote={(nid) => {
+          setView({ kind: 'all' });
+          setSearchQuery('');
+          handleSelectNote(nid);
+        }}
+        onSelectView={handleSelectView}
+        onCreateNote={() => void handleCreateNote()}
+        onCreatePage={() =>
+          setPageModal({ open: true, mode: 'create', page: null })
+        }
+        onToggleTheme={toggleTheme}
+        onToggleFocus={() => setFocusMode((v) => !v)}
+      />
+
+      <VersionHistoryDrawer
+        open={historyOpen}
+        noteId={activeNote?.id ?? null}
+        onClose={() => setHistoryOpen(false)}
+        onRestored={(restored) => updateNoteInState(restored)}
+        onNotify={notify}
+      />
+
+      <NoteLockModal
+        open={Boolean(lockModalNote)}
+        noteId={lockModalNote?.id ?? null}
+        hasPassword={Boolean(lockModalNote?.hasPassword)}
+        onUpdated={(hasPasswordNow) => {
+          if (!lockModalNote) return;
+          const apply = (list: Note[]) =>
+            list.map((n) =>
+              n.id === lockModalNote.id
+                ? { ...n, hasPassword: hasPasswordNow, isLocked: false }
+                : n
+            );
+          setNotes(apply);
+          setHiddenNotes(apply);
+          notify(
+            hasPasswordNow ? 'Note password saved.' : 'Password protection removed.',
+            'success'
+          );
+        }}
+        onClose={() => setLockModalNote(null)}
+      />
+
       <PageModal
         open={pageModal.open}
         mode={pageModal.mode}
@@ -876,9 +1327,9 @@ export default function App() {
 
       <ConfirmModal
         open={Boolean(deletingNote)}
-        title={`Delete “${deletingNote?.title.trim() || 'Untitled note'}”?`}
-        description="This note will be permanently removed from your database. This action cannot be undone."
-        confirmLabel="Delete note"
+        title={`Move “${deletingNote?.title.trim() || 'Untitled note'}” to Trash?`}
+        description="You can restore this note from Trash anytime within the next 30 days."
+        confirmLabel="Move to Trash"
         loading={deletingNoteBusy}
         onConfirm={handleConfirmDeleteNote}
         onCancel={() => !deletingNoteBusy && setDeletingNote(null)}
@@ -889,8 +1340,12 @@ export default function App() {
         user={user}
         totalPages={pages.length}
         totalNotes={notes.length}
+        emailConfigured={emailConfigured}
+        canInstallPwa={Boolean(deferredInstallPrompt)}
+        onInstallPwa={() => void handleInstallPwa()}
         onUserUpdated={setUser}
-        onSignOut={handleSignOut}
+        onImported={() => void loadWorkspace()}
+        onSignOut={() => void handleSignOut()}
         onAccountDeleted={handleAccountDeleted}
         onNotify={notify}
         onClose={() => setAccountOpen(false)}

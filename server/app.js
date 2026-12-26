@@ -7,6 +7,10 @@ import { db, ensureDbReady, getDbMode } from './db.js';
 import authRoutes from './routes/auth.js';
 import pagesRoutes from './routes/pages.js';
 import notesRoutes from './routes/notes.js';
+import tagsRoutes from './routes/tags.js';
+import trashRoutes from './routes/trash.js';
+import attachmentsRoutes from './routes/attachments.js';
+import importRoutes from './routes/import.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +44,9 @@ export function createApp() {
     next();
   });
 
+  // Slightly larger JSON limit for base64 image uploads & backup imports
+  app.use('/api/attachments', express.json({ limit: '4mb' }));
+  app.use('/api/import', express.json({ limit: '10mb' }));
   app.use(express.json({ limit: '2mb' }));
   app.use(cookieParser());
 
@@ -59,11 +66,12 @@ export function createApp() {
 
     try {
       const originHost = new URL(origin).host;
-      const reqHost = req.headers['x-forwarded-host']?.toString().split(',')[0]?.trim() || req.headers.host;
+      const reqHost =
+        req.headers['x-forwarded-host']?.toString().split(',')[0]?.trim() ||
+        req.headers.host;
       if (originHost === reqHost || allowedOrigins.includes(origin)) {
         return next();
       }
-      // Allow Vite dev proxy in development
       if (!isProd && /^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/.test(originHost)) {
         return next();
       }
@@ -73,7 +81,7 @@ export function createApp() {
     }
   });
 
-  // Lazily ensure schema exists before any API call (handles serverless cold starts cleanly)
+  // Lazily ensure schema & additive migrations exist before any API call
   app.use('/api', async (_req, res, next) => {
     try {
       await ensureDbReady();
@@ -103,13 +111,15 @@ export function createApp() {
   app.use('/api/auth', authRoutes);
   app.use('/api/pages', pagesRoutes);
   app.use('/api/notes', notesRoutes);
+  app.use('/api/tags', tagsRoutes);
+  app.use('/api/trash', trashRoutes);
+  app.use('/api/attachments', attachmentsRoutes);
+  app.use('/api/import', importRoutes);
 
-  // Unknown API endpoints return JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Endpoint not found.' });
   });
 
-  // Serve built frontend if present (production single-service hosting)
   if (fs.existsSync(distDir)) {
     app.use(
       express.static(distDir, {
@@ -124,7 +134,6 @@ export function createApp() {
     });
   }
 
-  // Global error handler — never leak internal stack traces
   app.use((err, _req, res, _next) => {
     if (err?.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'Invalid JSON request body.' });

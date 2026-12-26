@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
+  CheckCircle2,
   Cloud,
   Eye,
   EyeOff,
@@ -13,31 +15,98 @@ import { api } from '../lib/api';
 import { FolioLogo } from './Icons';
 import type { User } from '../types';
 
+type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
+
 export function AuthScreen({
   isDark,
+  resetToken,
+  onClearResetToken,
   onToggleTheme,
   onAuthenticated,
 }: {
   isDark: boolean;
+  resetToken?: string | null;
+  onClearResetToken?: () => void;
   onToggleTheme: () => void;
-  onAuthenticated: (user: User, isNewAccount: boolean) => void;
+  onAuthenticated: (user: User, isNewAccount: boolean, emailConfigured?: boolean) => void;
 }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<AuthMode>(resetToken ? 'reset' : 'login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
 
-  const switchMode = (next: 'login' | 'register') => {
+  useEffect(() => {
+    if (resetToken) {
+      setMode('reset');
+      setError('');
+      setSuccessMsg('');
+    }
+  }, [resetToken]);
+
+  const switchMode = (next: AuthMode) => {
     setMode(next);
     setError('');
+    setSuccessMsg('');
+    if (next !== 'reset' && onClearResetToken) {
+      onClearResetToken();
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setSuccessMsg('');
+
+    if (mode === 'forgot') {
+      if (!email.trim()) {
+        setError('Please enter your email address.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await api.auth.forgotPassword(email.trim());
+        setSuccessMsg(res.message);
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'Could not request reset link.'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (mode === 'reset') {
+      if (password.length < 8) {
+        setError('New password must be at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        await api.auth.resetPassword(resetToken || '', password);
+        setPassword('');
+        setConfirmPassword('');
+        setSuccessMsg('Password updated! You can now sign in with your new password.');
+        setMode('login');
+        if (onClearResetToken) onClearResetToken();
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'Reset link is invalid or expired.'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (mode === 'register' && !name.trim()) {
       setError('Please enter your name.');
@@ -59,18 +128,18 @@ export function AuthScreen({
     setSubmitting(true);
     try {
       if (mode === 'register') {
-        const { user } = await api.auth.register({
+        const res = await api.auth.register({
           name: name.trim(),
           email: email.trim(),
           password,
         });
-        onAuthenticated(user, true);
+        onAuthenticated(res.user, true, res.emailConfigured);
       } else {
-        const { user } = await api.auth.login({
+        const res = await api.auth.login({
           email: email.trim(),
           password,
         });
-        onAuthenticated(user, false);
+        onAuthenticated(res.user, false, res.emailConfigured);
       }
     } catch (err) {
       setError(
@@ -86,7 +155,6 @@ export function AuthScreen({
       className="relative flex min-h-screen w-full flex-col lg:flex-row"
       style={{ backgroundColor: 'var(--bg)' }}
     >
-      {/* Theme toggle */}
       <button
         type="button"
         onClick={onToggleTheme}
@@ -131,11 +199,10 @@ export function AuthScreen({
             className="mt-5 text-[15.5px] leading-relaxed"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            Capture notes without clutter, organize them into calm pages, and
-            access everything securely from anywhere.
+            Capture notes without clutter, organize them into calm pages, lock
+            private ideas in your vault, and access everything from anywhere.
           </p>
 
-          {/* Subtle aesthetic note preview card */}
           <div
             className="mt-10 rounded-2xl border p-6"
             style={{
@@ -189,7 +256,7 @@ export function AuthScreen({
         >
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span>Pages & notes</span>
+            <span>Pages & tags</span>
           </div>
           <div className="flex items-center gap-2">
             <Cloud className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -197,7 +264,7 @@ export function AuthScreen({
           </div>
           <div className="flex items-center gap-2">
             <Feather className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-            <span>Distraction-free</span>
+            <span>Vault & history</span>
           </div>
         </div>
       </div>
@@ -205,7 +272,6 @@ export function AuthScreen({
       {/* Right Auth Form */}
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 sm:px-10">
         <div className="w-full max-w-[390px]">
-          {/* Mobile brand mark */}
           <div className="mb-8 flex items-center justify-center gap-2.5 lg:hidden">
             <FolioLogo className="h-8 w-8" />
             <span
@@ -221,42 +287,65 @@ export function AuthScreen({
               className="font-serif-editorial text-3xl font-medium tracking-tight"
               style={{ color: 'var(--ink)' }}
             >
-              {mode === 'login' ? 'Welcome back' : 'Create your space'}
+              {mode === 'login'
+                ? 'Welcome back'
+                : mode === 'register'
+                  ? 'Create your space'
+                  : mode === 'forgot'
+                    ? 'Reset password'
+                    : 'Choose a new password'}
             </h2>
             <p className="mt-1.5 text-sm" style={{ color: 'var(--ink-muted)' }}>
               {mode === 'login'
                 ? 'Sign in to access your synced pages and notes.'
-                : 'Start keeping your notes safely in the cloud.'}
+                : mode === 'register'
+                  ? 'Start keeping your notes safely in the cloud.'
+                  : mode === 'forgot'
+                    ? 'Enter your account email and we will send you a reset link.'
+                    : 'Enter a strong new password for your Folio account.'}
             </p>
           </div>
 
-          {/* Segmented mode switcher */}
-          <div
-            className="mb-6 grid grid-cols-2 rounded-xl border p-1"
-            style={{
-              backgroundColor: 'var(--bg-sidebar)',
-              borderColor: 'var(--border)',
-            }}
-          >
-            {(['login', 'register'] as const).map((tab) => {
-              const active = mode === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => switchMode(tab)}
-                  className="rounded-lg py-2 text-sm font-medium transition-all"
-                  style={{
-                    backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
-                    color: active ? 'var(--ink)' : 'var(--ink-muted)',
-                    boxShadow: active ? 'var(--shadow-card)' : 'none',
-                  }}
-                >
-                  {tab === 'login' ? 'Sign in' : 'Create account'}
-                </button>
-              );
-            })}
-          </div>
+          {(mode === 'login' || mode === 'register') && (
+            <div
+              className="mb-6 grid grid-cols-2 rounded-xl border p-1"
+              style={{
+                backgroundColor: 'var(--bg-sidebar)',
+                borderColor: 'var(--border)',
+              }}
+            >
+              {(['login', 'register'] as const).map((tab) => {
+                const active = mode === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => switchMode(tab)}
+                    className="rounded-lg py-2 text-sm font-medium transition-all"
+                    style={{
+                      backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+                      color: active ? 'var(--ink)' : 'var(--ink-muted)',
+                      boxShadow: active ? 'var(--shadow-card)' : 'none',
+                    }}
+                  >
+                    {tab === 'login' ? 'Sign in' : 'Create account'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {(mode === 'forgot' || mode === 'reset') && (
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className="mb-5 inline-flex items-center gap-1.5 text-xs font-medium hover:opacity-80"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to sign in
+            </button>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             {mode === 'register' && (
@@ -285,72 +374,131 @@ export function AuthScreen({
               </div>
             )}
 
-            <div>
-              <label
-                htmlFor="auth-email"
-                className="mb-1.5 block text-xs font-medium"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                Email address
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="h-11 w-full rounded-xl border px-3.5 text-sm outline-none transition-shadow focus:ring-2 focus:ring-[var(--accent-soft)]"
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--ink)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="auth-password"
-                className="mb-1.5 block text-xs font-medium"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                Password
-              </label>
-              <div className="relative">
+            {(mode === 'login' || mode === 'register' || mode === 'forgot') && (
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="mb-1.5 block text-xs font-medium"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  Email address
+                </label>
                 <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={
-                    mode === 'login' ? 'current-password' : 'new-password'
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    mode === 'login' ? 'Enter your password' : 'At least 8 characters'
-                  }
-                  className="h-11 w-full rounded-xl border pl-3.5 pr-10 text-sm outline-none transition-shadow focus:ring-2 focus:ring-[var(--accent-soft)]"
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="h-11 w-full rounded-xl border px-3.5 text-sm outline-none transition-shadow focus:ring-2 focus:ring-[var(--accent-soft)]"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border)',
                     color: 'var(--ink)',
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 transition-colors hover:bg-[var(--bg-hover)]"
-                  style={{ color: 'var(--ink-muted)' }}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
               </div>
-            </div>
+            )}
+
+            {(mode === 'login' || mode === 'register' || mode === 'reset') && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-medium"
+                    style={{ color: 'var(--ink-secondary)' }}
+                  >
+                    {mode === 'reset' ? 'New password' : 'Password'}
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('forgot')}
+                      className="text-xs font-medium hover:underline"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={
+                      mode === 'login' ? 'current-password' : 'new-password'
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      mode === 'login' ? 'Enter your password' : 'At least 8 characters'
+                    }
+                    className="h-11 w-full rounded-xl border pl-3.5 pr-10 text-sm outline-none transition-shadow focus:ring-2 focus:ring-[var(--accent-soft)]"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--ink)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: 'var(--ink-muted)' }}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === 'reset' && (
+              <div>
+                <label
+                  htmlFor="auth-confirm-password"
+                  className="mb-1.5 block text-xs font-medium"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  Confirm new password
+                </label>
+                <input
+                  id="auth-confirm-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your new password"
+                  className="h-11 w-full rounded-xl border px-3.5 text-sm outline-none transition-shadow focus:ring-2 focus:ring-[var(--accent-soft)]"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--ink)',
+                  }}
+                />
+              </div>
+            )}
+
+            {successMsg && (
+              <div
+                className="flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-sm leading-snug"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--accent)',
+                  color: 'var(--ink)',
+                }}
+              >
+                <CheckCircle2
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  style={{ color: 'var(--accent)' }}
+                />
+                <span>{successMsg}</span>
+              </div>
+            )}
 
             {error && (
               <div
@@ -376,7 +524,13 @@ export function AuthScreen({
               }}
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {mode === 'login' ? 'Sign in' : 'Create account'}
+              {mode === 'login'
+                ? 'Sign in'
+                : mode === 'register'
+                  ? 'Create account'
+                  : mode === 'forgot'
+                    ? 'Send reset link'
+                    : 'Update password'}
             </button>
           </form>
 
@@ -384,8 +538,8 @@ export function AuthScreen({
             className="mt-6 text-center text-xs leading-relaxed"
             style={{ color: 'var(--ink-muted)' }}
           >
-            Passwords are salted & hashed with scrypt. Sessions use HttpOnly
-            cookies and every note is isolated to your account.
+            Salted scrypt passwords, HttpOnly sessions, DB-backed login backoff,
+            and full per-user database isolation.
           </p>
         </div>
       </div>

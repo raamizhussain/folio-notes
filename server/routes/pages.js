@@ -6,6 +6,7 @@ import {
   createPageSchema,
   formatZodError,
   isValidUuid,
+  reorderPagesSchema,
   updatePageSchema,
 } from '../validation.js';
 
@@ -31,14 +32,38 @@ router.get('/', async (req, res, next) => {
       sql: `SELECT p.id, p.title, p.icon, p.color, p.sort_order, p.created_at, p.updated_at,
                    COUNT(n.id) AS note_count
             FROM pages p
-            LEFT JOIN notes n ON n.page_id = p.id AND n.user_id = p.user_id
-            WHERE p.user_id = ?
+            LEFT JOIN notes n
+              ON n.page_id = p.id
+             AND n.user_id = p.user_id
+             AND n.deleted_at IS NULL
+             AND n.is_hidden = 0
+            WHERE p.user_id = ? AND p.deleted_at IS NULL
             GROUP BY p.id
             ORDER BY p.sort_order ASC, p.created_at ASC`,
       args: [req.user.id],
     });
 
     return res.json({ pages: result.rows.map(serializePage) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/reorder', async (req, res, next) => {
+  try {
+    const parsed = reorderPagesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: formatZodError(parsed.error) });
+    }
+
+    const { orderedIds } = parsed.data;
+    const statements = orderedIds.map((id, idx) => ({
+      sql: 'UPDATE pages SET sort_order = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
+      args: [idx, id, req.user.id],
+    }));
+
+    await db.batch(statements, 'write');
+    return res.json({ ok: true });
   } catch (err) {
     return next(err);
   }
@@ -52,7 +77,7 @@ router.post('/', async (req, res, next) => {
     }
 
     const orderRes = await db.execute({
-      sql: 'SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM pages WHERE user_id = ?',
+      sql: 'SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_order FROM pages WHERE user_id = ? AND deleted_at IS NULL',
       args: [req.user.id],
     });
     const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
@@ -97,7 +122,7 @@ router.patch('/:id', async (req, res, next) => {
     }
 
     const existingRes = await db.execute({
-      sql: 'SELECT id FROM pages WHERE id = ? AND user_id = ? LIMIT 1',
+      sql: 'SELECT id FROM pages WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
       args: [pageId, req.user.id],
     });
     if (existingRes.rows.length === 0) {
@@ -138,7 +163,11 @@ router.patch('/:id', async (req, res, next) => {
       sql: `SELECT p.id, p.title, p.icon, p.color, p.sort_order, p.created_at, p.updated_at,
                    COUNT(n.id) AS note_count
             FROM pages p
-            LEFT JOIN notes n ON n.page_id = p.id AND n.user_id = p.user_id
+            LEFT JOIN notes n
+              ON n.page_id = p.id
+             AND n.user_id = p.user_id
+             AND n.deleted_at IS NULL
+             AND n.is_hidden = 0
             WHERE p.id = ? AND p.user_id = ?
             GROUP BY p.id
             LIMIT 1`,
@@ -151,6 +180,7 @@ router.patch('/:id', async (req, res, next) => {
   }
 });
 
+// Soft-delete page to Trash (with optional moveTo for its active notes)
 router.delete('/:id', async (req, res, next) => {
   try {
     const pageId = req.params.id;
@@ -164,19 +194,21 @@ router.delete('/:id', async (req, res, next) => {
         : null;
 
     const existingRes = await db.execute({
-      sql: 'SELECT id FROM pages WHERE id = ? AND user_id = ? LIMIT 1',
+      sql: 'SELECT id FROM pages WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
       args: [pageId, req.user.id],
     });
     if (existingRes.rows.length === 0) {
       return res.status(404).json({ error: 'Page not found.' });
     }
 
+    const now = new Date().toISOString();
+
     if (moveTo) {
       if (!isValidUuid(moveTo) || moveTo === pageId) {
         return res.status(400).json({ error: 'Invalid destination page.' });
       }
       const targetRes = await db.execute({
-        sql: 'SELECT id FROM pages WHERE id = ? AND user_id = ? LIMIT 1',
+        sql: 'SELECT id FROM pages WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
         args: [moveTo, req.user.id],
       });
       if (targetRes.rows.length === 0) {
@@ -186,12 +218,12 @@ router.delete('/:id', async (req, res, next) => {
       await db.batch(
         [
           {
-            sql: 'UPDATE notes SET page_id = ? WHERE page_id = ? AND user_id = ?',
+            sql: 'UPDATE notes SET page_id = ? WHERE page_id = ? AND user_id = ? AND deleted_at IS NULL',
             args: [moveTo, pageId, req.user.id],
           },
           {
-            sql: 'DELETE FROM pages WHERE id = ? AND user_id = ?',
-            args: [pageId, req.user.id],
+            sql: 'UPDATE pages SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+            args: [now, now, pageId, req.user.id],
           },
         ],
         'write'
@@ -200,19 +232,19 @@ router.delete('/:id', async (req, res, next) => {
       await db.batch(
         [
           {
-            sql: 'DELETE FROM notes WHERE page_id = ? AND user_id = ?',
-            args: [pageId, req.user.id],
+            sql: 'UPDATE notes SET deleted_at = ?, is_pinned = 0 WHERE page_id = ? AND user_id = ? AND deleted_at IS NULL',
+            args: [now, pageId, req.user.id],
           },
           {
-            sql: 'DELETE FROM pages WHERE id = ? AND user_id = ?',
-            args: [pageId, req.user.id],
+            sql: 'UPDATE pages SET deleted_at = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+            args: [now, now, pageId, req.user.id],
           },
         ],
         'write'
       );
     }
 
-    return res.json({ ok: true, deletedId: pageId });
+    return res.json({ ok: true, deletedId: pageId, trashed: true });
   } catch (err) {
     return next(err);
   }

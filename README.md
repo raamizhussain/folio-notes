@@ -1,91 +1,47 @@
 # Folio
 
-A calm, aesthetic, cloud-synced notes web application built with **React**, **TypeScript**, **Tailwind CSS**, **Express**, and **libSQL / Turso** (a serverless virtual cloud database).
+A calm, aesthetic, cloud-synced notes web application built with **React**, **TypeScript**, **Tailwind CSS**, **Express**, and **libSQL / Turso**.
 
-Organize your thoughts into customizable **pages**, type freely in a distraction-free **editor** (with Markdown formatting & interactive checklists), and securely access your notes from anywhere online.
+Organize thoughts into customizable **pages** and **tags**, type freely in a distraction-free **editor** (with slash commands, split preview, images, and version history), protect sensitive notes with a **Hidden Vault** passkey or **per-note passwords**, and access everything securely from anywhere online.
 
 ## Features
 
-- **Pages & Notes Management** — Create, edit (rename, icon, color), and delete both pages and notes. Deleting a page lets you either move its notes to another page or permanently remove them.
-- **Calm, Aesthetic Writing Surface** — Warm alabaster paper light mode and warm obsidian dark mode, paired with `Newsreader` editorial serif headings, `Inter` body text, and `JetBrains Mono` code typography.
-- **Write & Preview Modes** — Type naturally or use the subtle formatting toolbar (`⌘B`, `⌘I`, headings, lists, checklists, quotes, code, dividers). Toggle **Preview** to read cleanly formatted notes with clickable task checkboxes.
-- **Auto-Save & Zero Data Loss** — Every change saves automatically to the database with optimistic UI updates, version-safe debouncing, and tab-close flush protection.
-- **Instant Search, Pinning & Focus Mode** — Filter notes across all pages (`⌘K`), pin important notes, sort by updated/created/title, move notes between pages, and hide sidebars for distraction-free writing.
-- **Secure Virtual Database & Auth** — Multi-user accounts with salted `scrypt` password hashing, `HttpOnly` SHA-256-hashed database sessions, per-user ownership isolation on every SQL query, rate-limited auth endpoints, security headers, and one-click JSON backup export.
-- **Deployable Anywhere** — Works out of the box locally with SQLite (`file:./data/folio.db`) and seamlessly switches to **Turso** (cloud virtual database) via environment variables on **Render**, **Vercel**, **Railway**, **Fly.io**, or **Docker**.
+- **Pages, Notes & Tags** — Create, edit (rename, icon, color), reorder (drag-and-drop), and soft-delete pages and notes. Drag any note card onto a page in the sidebar to move it instantly. Add cross-page `#tags` with autocomplete and sidebar filtering.
+- **Hidden Vault & Note Passwords** — Set a personal passkey to lock private notes away inside the **Hidden Vault** (hidden from search, All Notes, and exports). Add a password directly to any individual note so its content is never sent over the wire until unlocked.
+- **Trash (30-Day Recovery)** — Deleted pages and notes move to Trash for 30 days with one-click Restore, Delete Forever, and Empty Trash.
+- **Rich Writing Experience** — Warm paper light mode & warm obsidian dark mode, `Newsreader` serif headings, `Inter` body text, `Write / Split / Preview` views, formatting toolbar, clickable task checkboxes, **slash command menu (`/`)**, and **image attachments** (toolbar upload, paste, or drag-and-drop, stored safely inside Turso).
+- **Version History** — Automatic snapshots while editing (plus manual snapshots) with preview and one-click undoable restore.
+- **Quick Switcher (`⌘K` / `⌘P`)** — Instantly jump to any note, page, tag, view, or action.
+- **Backup & Portability** — Export all notes to JSON, import JSON backups or multiple `.md`/`.txt` files, and download individual notes as `.md`.
+- **Accounts, Security & Active Sessions** — Open signups with salted `scrypt` password hashing, `HttpOnly` SHA-256-hashed database sessions, **Active Sessions** manager with *"Sign out all other devices"*, **Forgot Password & Email Verification** (via Resend API), and **DB-backed rate limiting / exponential login backoff** that persists across Render restarts.
+- **Installable PWA** — Install Folio on your phone or desktop as a standalone app with offline banner and automatic save retry.
 
 ---
 
 ## Run Locally
 
-### 1. Install dependencies
 ```bash
 npm install
-```
-
-### 2. Start development server (API + Frontend)
-```bash
 npm run dev
 ```
 - Frontend: `http://localhost:5173`
 - API server: `http://localhost:3001`
-- Local database file is automatically created at `./data/folio.db` (no setup required!).
-
-### 3. Production build check
-```bash
-npm run build
-npm start
-```
-Then open `http://localhost:3001`.
+- Uses `./data/folio.db` automatically if `DATABASE_URL` is unset.
 
 ---
 
-## Connect a Virtual Cloud Database (Turso)
+## Environment Variables (Render / Production)
 
-To access your notes from any device online, connect a free **Turso** cloud database (libSQL):
+| Variable | Required | Description |
+| --- | --- | --- |
+| `NODE_ENV` | Yes | `production` |
+| `DATABASE_URL` | Yes | Turso `libsql://...` database URL |
+| `DATABASE_AUTH_TOKEN` | Yes | Turso **Database Auth Token** (`rw`) |
+| `RESEND_API_KEY` | Optional | API key from [resend.com](https://resend.com) for live Forgot Password & Email Verification emails |
+| `EMAIL_FROM` | Optional | Sender address, e.g. `Folio Notes <onboarding@resend.dev>` |
+| `APP_URL` | Optional | Public URL of your deployed site (e.g. `https://folio-notes.onrender.com`) |
 
-1. Create a free account at [turso.tech](https://turso.tech) and create a new database (e.g. `folio-notes`).
-2. Copy your **Database URL** (`libsql://...`) and generate an **Auth Token**.
-3. Set these two environment variables in your hosting platform (or local `.env`):
-   ```env
-   DATABASE_URL=libsql://your-db-name-your-org.turso.io
-   DATABASE_AUTH_TOKEN=your-turso-auth-token
-   ```
-   *(The app also accepts `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.)*
-
-Tables and indexes are created automatically on the first request — no manual SQL migrations needed.
-
----
-
-## Deploy Online
-
-### Option A: Render (Easiest single-service deploy — `render.yaml` included)
-1. Push this repository to GitHub.
-2. Sign in to [render.com](https://render.com) → **New** → **Blueprint** → select your repo (or **Web Service** with build `npm ci --include=dev && npm run build`, start `npm start`).
-3. Add environment variables:
-   - `NODE_ENV` = `production`
-   - `DATABASE_URL` = your Turso `libsql://...` URL
-   - `DATABASE_AUTH_TOKEN` = your Turso auth token
-4. Deploy! Render provides free HTTPS automatically.
-
-### Option B: Vercel (`vercel.json` + `api/index.js` included)
-1. Push this repository to GitHub.
-2. Import the repo at [vercel.com](https://vercel.com).
-3. Add environment variables:
-   - `NODE_ENV` = `production`
-   - `DATABASE_URL` = your Turso `libsql://...` URL
-   - `DATABASE_AUTH_TOKEN` = your Turso auth token
-4. Deploy! Frontend builds to `dist/` and `/api/*` runs via Vercel serverless functions.
-
-### Option C: Docker (Railway, Fly.io, VPS)
-```bash
-docker build -t folio-notes .
-docker run -p 3001:3001 \
-  -e NODE_ENV=production \
-  -e DATABASE_URL="libsql://your-db.turso.io" \
-  -e DATABASE_AUTH_TOKEN="your-token" \
-  folio-notes
-```
+All tables and additive column migrations run automatically on startup — no manual SQL needed.
 
 ---
 
@@ -93,15 +49,10 @@ docker run -p 3001:3001 \
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl / ⌘ + K` | Search across all notes |
-| `Ctrl / ⌘ + N` | New note (when not typing in a field) |
+| `Ctrl / ⌘ + K` or `P` | Quick Switcher |
+| `Ctrl / ⌘ + N` | New note (when not typing) |
 | `Ctrl / ⌘ + S` | Save immediately |
-| `Ctrl / ⌘ + B` | Bold selected text |
-| `Ctrl / ⌘ + I` | Italic selected text |
+| `Ctrl / ⌘ + B` / `I` | Bold / Italic selected text |
+| `/` | Open slash command menu inside editor |
 | `Tab` | Indent 2 spaces inside editor |
-| `Esc` | Exit focus mode / close modal |
-
----
-
-## Health Check
-`GET /api/health` returns database connectivity status and mode (`local-sqlite` or `cloud-libsql`).
+| `Esc` | Exit focus mode / close modal or menu |

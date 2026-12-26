@@ -353,3 +353,24 @@
   color: var(--ink-secondary);
   background-color: var(--bg-hover);
 }
+
+.prose-folio img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.25em 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+
+/* Drag and drop subtle feedback */
+.drop-target-active {
+  background-color: var(--accent-soft) !important;
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -1.5px;
+}
+
+.drop-line-top {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
