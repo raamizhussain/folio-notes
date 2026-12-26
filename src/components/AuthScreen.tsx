@@ -152,13 +152,13 @@ export function AuthScreen({
 
   return (
     <div
-      className="relative flex min-h-screen w-full flex-col lg:flex-row"
+      className="pt-safe pb-safe relative flex min-h-[100dvh] w-full flex-col lg:flex-row"
       style={{ backgroundColor: 'var(--bg)' }}
     >
       <button
         type="button"
         onClick={onToggleTheme}
-        className="absolute right-5 top-5 z-10 flex h-9 w-9 items-center justify-center rounded-xl border transition-colors hover:bg-[var(--bg-hover)]"
+        className="absolute right-4 top-[max(1rem,env(safe-area-inset-top))] z-10 flex h-9 w-9 items-center justify-center rounded-xl border transition-colors hover:bg-[var(--bg-hover)] sm:right-5 sm:top-5"
         style={{
           borderColor: 'var(--border)',
           backgroundColor: 'var(--bg-elevated)',

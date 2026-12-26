@@ -94,7 +94,7 @@ export function VersionHistoryDrawer({
       aria-label="Version history"
     >
       <div
-        className="flex h-full w-full max-w-md flex-col border-l shadow-2xl"
+        className="animate-slide-in-right pt-safe pb-safe flex h-full w-full max-w-md flex-col border-l shadow-2xl"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           borderColor: 'var(--border)',

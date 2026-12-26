@@ -122,7 +122,7 @@ export function Sidebar({
 
   const sidebarContent = (
     <aside
-      className="flex h-full w-[260px] shrink-0 flex-col border-r select-none"
+      className="pt-safe pb-safe flex h-full w-[82vw] max-w-[300px] shrink-0 flex-col border-r select-none lg:w-[260px]"
       style={{
         backgroundColor: 'var(--bg-sidebar)',
         borderColor: 'var(--border)',
@@ -196,7 +196,10 @@ export function Sidebar({
           ) : (
             <button
               type="button"
-              onClick={onOpenPalette}
+              onClick={() => {
+                onCloseMobile();
+                onOpenPalette();
+              }}
               title="Open Quick Switcher (⌘K)"
               className="absolute right-2 top-1/2 -translate-y-1/2 rounded border px-1.5 py-0.5 font-sans text-[10px] font-medium hover:bg-[var(--bg-hover)]"
               style={{
@@ -365,7 +368,7 @@ export function Sidebar({
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <GripVertical
-                          className="h-3 w-3 shrink-0 cursor-grab opacity-0 transition-opacity group-hover:opacity-45"
+                          className="hidden h-3 w-3 shrink-0 cursor-grab opacity-0 transition-opacity group-hover:opacity-45 lg:block"
                           style={{ color: 'var(--ink-muted)' }}
                         />
                         <span
@@ -377,7 +380,7 @@ export function Sidebar({
                         <span className="truncate">{page.title}</span>
                       </span>
                       <span
-                        className="ml-2 text-xs tabular-nums transition-opacity group-hover:opacity-0"
+                        className="ml-2 text-xs tabular-nums transition-opacity lg:group-hover:opacity-0"
                         style={{ color: 'var(--ink-muted)' }}
                       >
                         {page.noteCount}
@@ -390,14 +393,14 @@ export function Sidebar({
                         e.stopPropagation();
                         setOpenMenuPageId(menuOpen ? null : page.id);
                       }}
-                      className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md opacity-0 transition-all hover:bg-[var(--bg-hover)] group-hover:opacity-100 focus:opacity-100"
+                      className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md opacity-70 transition-all hover:bg-[var(--bg-hover)] focus:opacity-100 lg:h-6 lg:w-6 lg:right-1.5 lg:opacity-0 lg:group-hover:opacity-100"
                       style={{
                         color: 'var(--ink-muted)',
                         opacity: menuOpen ? 1 : undefined,
                       }}
                       aria-label={`Options for ${page.title}`}
                     >
-                      <MoreHorizontal className="h-3.5 w-3.5" />
+                      <MoreHorizontal className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
                     </button>
 
                     {menuOpen && (
@@ -514,7 +517,7 @@ export function Sidebar({
                         <span className="truncate">{tag.name}</span>
                       </span>
                       <span
-                        className="text-xs tabular-nums group-hover:opacity-0"
+                        className="text-xs tabular-nums lg:group-hover:opacity-0"
                         style={{ color: 'var(--ink-muted)' }}
                       >
                         {tag.noteCount ?? 0}
@@ -526,7 +529,7 @@ export function Sidebar({
                         e.stopPropagation();
                         onDeleteTag(tag);
                       }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 opacity-0 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 opacity-65 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] lg:right-2 lg:p-0.5 lg:opacity-0 lg:group-hover:opacity-100"
                       style={{ color: 'var(--ink-muted)' }}
                       title={`Delete tag #${tag.name}`}
                       aria-label={`Delete tag ${tag.name}`}
@@ -647,7 +650,7 @@ export function Sidebar({
             if (e.target === e.currentTarget) onCloseMobile();
           }}
         >
-          <div className="h-full shadow-2xl">{sidebarContent}</div>
+          <div className="animate-slide-in-left h-full shadow-2xl">{sidebarContent}</div>
         </div>
       )}
     </>

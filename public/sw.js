@@ -1,7 +1,7 @@
 // Folio Service Worker — caches app shell & static assets only.
 // Never caches private /api/* responses for security.
 
-const CACHE_NAME = 'folio-shell-v1';
+const CACHE_NAME = 'folio-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',

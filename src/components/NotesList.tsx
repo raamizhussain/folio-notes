@@ -92,18 +92,18 @@ export function NotesList({
     >
       {/* Header */}
       <div
-        className="flex h-14 items-center justify-between gap-2 border-b px-3.5"
+        className="pt-safe flex min-h-14 shrink-0 items-center justify-between gap-2 border-b px-3.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2 py-2">
           <button
             type="button"
             onClick={onOpenSidebar}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] lg:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] lg:hidden"
             style={{ color: 'var(--ink-secondary)' }}
             aria-label="Open pages menu"
           >
-            <Menu className="h-4.5 w-4.5" />
+            <Menu className="h-5 w-5" />
           </button>
 
           {!isSearching && currentPage && currentPalette && (
@@ -235,7 +235,7 @@ export function NotesList({
       </div>
 
       {/* Scrollable notes list */}
-      <div className="folio-scroll flex-1 overflow-y-auto px-2.5 pb-6">
+      <div className="folio-scroll flex-1 overflow-y-auto px-2.5 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6">
         {notes.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <div
@@ -351,7 +351,7 @@ export function NotesList({
                       </h3>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
                       {!note.isHidden && (
                         <button
                           type="button"
@@ -359,14 +359,14 @@ export function NotesList({
                             e.stopPropagation();
                             onTogglePin(note);
                           }}
-                          className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
+                          className="rounded-md p-1.5 transition-colors hover:bg-[var(--bg-hover)] md:p-1"
                           style={{
                             color: note.isPinned ? 'var(--accent)' : 'var(--ink-muted)',
                           }}
                           title={note.isPinned ? 'Unpin note' : 'Pin note'}
                           aria-label={note.isPinned ? 'Unpin note' : 'Pin note'}
                         >
-                          <Pin className="h-3 w-3" />
+                          <Pin className="h-3.5 w-3.5 md:h-3 md:w-3" />
                         </button>
                       )}
                       <button
@@ -375,12 +375,12 @@ export function NotesList({
                           e.stopPropagation();
                           onDeleteNote(note);
                         }}
-                        className="rounded-md p-1 transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        className="rounded-md p-1.5 transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] md:p-1"
                         style={{ color: 'var(--ink-muted)' }}
                         title="Move note to Trash"
                         aria-label="Move note to Trash"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" />
                       </button>
                     </div>
                   </div>

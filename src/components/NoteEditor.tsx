@@ -206,8 +206,15 @@ export function NoteEditor({
         setMenuOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [menuOpen]);
 
   const filteredSlash = useMemo(() => {
@@ -772,18 +779,18 @@ export function NoteEditor({
 
       {/* Top toolbar */}
       <header
-        className="flex h-14 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-5"
+        className="pt-safe flex min-h-14 shrink-0 items-center justify-between gap-2 border-b px-2.5 sm:px-5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 py-2 sm:gap-2">
           <button
             type="button"
             onClick={onBackToList}
-            className="inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-xs font-medium transition-colors hover:bg-[var(--bg-hover)] md:hidden"
+            className="inline-flex h-9 items-center gap-0.5 rounded-lg pr-2 pl-1 text-[13px] font-medium transition-colors hover:bg-[var(--bg-hover)] md:hidden"
             style={{ color: 'var(--ink-secondary)' }}
             aria-label="Back to notes list"
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-5 w-5" />
             <span>Notes</span>
           </button>
 
@@ -1029,13 +1036,13 @@ export function NoteEditor({
         </div>
       </header>
 
-      {/* Formatting bar (Write & Split modes) */}
+      {/* Formatting bar (Desktop top position) */}
       {editorMode !== 'preview' && (
         <div
-          className="flex shrink-0 items-center justify-center border-b px-4 py-1.5"
+          className="hidden shrink-0 items-center justify-center border-b px-4 py-1.5 sm:flex"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <div className="folio-scroll flex items-center gap-0.5 overflow-x-auto">
+          <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto">
             {[
               { label: 'Heading', icon: Heading2, action: () => applyLinePrefix('## ') },
               { label: 'Subheading', icon: Heading3, action: () => applyLinePrefix('### ') },
@@ -1073,7 +1080,7 @@ export function NoteEditor({
               );
             })}
             <span
-              className="ml-2 hidden text-[10.5px] sm:inline"
+              className="ml-2 hidden text-[10.5px] md:inline"
               style={{ color: 'var(--ink-muted)' }}
             >
               Type <kbd className="rounded border px-1" style={{ borderColor: 'var(--border)' }}>/</kbd> for commands
@@ -1140,7 +1147,7 @@ export function NoteEditor({
           </div>
         ) : (
           <div className="folio-scroll flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-[740px] px-6 pb-28 pt-10 sm:px-10 sm:pt-12">
+            <div className="mx-auto w-full max-w-[740px] px-5 pb-20 pt-7 sm:px-10 sm:pb-28 sm:pt-12">
               {editorMode === 'write' ? (
                 <>
                   <textarea
@@ -1157,7 +1164,7 @@ export function NoteEditor({
                     }}
                     placeholder="Untitled"
                     aria-label="Note title"
-                    className="font-serif-editorial w-full resize-none overflow-hidden bg-transparent text-[2rem] leading-[1.2] font-medium tracking-tight outline-none placeholder:opacity-35 sm:text-[2.35rem]"
+                    className="font-serif-editorial w-full resize-none overflow-hidden bg-transparent text-[1.75rem] leading-[1.2] font-medium tracking-tight outline-none placeholder:opacity-35 sm:text-[2.35rem]"
                     style={{ color: 'var(--ink)' }}
                   />
 
@@ -1281,68 +1288,9 @@ export function NoteEditor({
                       }}
                       placeholder="Start typing your note… or press / for commands"
                       aria-label="Note content"
-                      className="w-full resize-none overflow-hidden bg-transparent text-[15.5px] leading-[1.82] outline-none placeholder:opacity-40"
-                      style={{ color: 'var(--ink)', minHeight: '360px' }}
+                      className="w-full resize-none overflow-hidden bg-transparent text-[16px] leading-[1.78] outline-none placeholder:opacity-40 sm:text-[15.5px] sm:leading-[1.82]"
+                      style={{ color: 'var(--ink)', minHeight: '300px' }}
                     />
-
-                    {/* Floating Slash Menu */}
-                    {slashState.open && filteredSlash.length > 0 && (
-                      <div
-                        className="animate-scale-in fixed bottom-16 left-1/2 z-40 w-64 -translate-x-1/2 rounded-2xl border p-1.5 sm:left-auto sm:right-auto sm:translate-x-0"
-                        style={{
-                          backgroundColor: 'var(--bg-elevated)',
-                          borderColor: 'var(--border)',
-                          boxShadow: 'var(--shadow-float)',
-                        }}
-                      >
-                        <div
-                          className="px-2.5 pb-1 pt-1 text-[10px] font-semibold tracking-wider uppercase"
-                          style={{ color: 'var(--ink-muted)' }}
-                        >
-                          Insert block
-                        </div>
-                        <div className="folio-scroll max-h-60 overflow-y-auto">
-                          {filteredSlash.map((cmd, idx) => {
-                            const Icon = cmd.icon;
-                            const active = idx === slashState.activeIdx;
-                            return (
-                              <button
-                                key={cmd.id}
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => executeSlashCommand(cmd)}
-                                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
-                                style={{
-                                  backgroundColor: active
-                                    ? 'var(--bg-active)'
-                                    : 'transparent',
-                                  color: 'var(--ink)',
-                                }}
-                              >
-                                <span
-                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
-                                  style={{
-                                    backgroundColor: 'var(--bg-hover)',
-                                    color: active ? 'var(--accent)' : 'var(--ink-muted)',
-                                  }}
-                                >
-                                  <Icon className="h-3.5 w-3.5" />
-                                </span>
-                                <div>
-                                  <div className="font-medium">{cmd.label}</div>
-                                  <div
-                                    className="text-[10.5px]"
-                                    style={{ color: 'var(--ink-muted)' }}
-                                  >
-                                    {cmd.hint}
-                                  </div>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 </>
               ) : (
@@ -1353,12 +1301,107 @@ export function NoteEditor({
         )}
       </div>
 
+      {/* Floating Slash Command Menu (docked cleanly above toolbar / mobile keyboard) */}
+      {slashState.open && filteredSlash.length > 0 && editorMode !== 'preview' && (
+        <div
+          className="animate-slide-up shrink-0 border-t px-3 py-2 sm:px-5"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border)',
+          }}
+        >
+          <div className="mx-auto max-w-[740px]">
+            <div className="mb-1 flex items-center justify-between px-1">
+              <span
+                className="text-[10px] font-semibold tracking-wider uppercase"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                Insert block
+              </span>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() =>
+                  setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 })
+                }
+                className="rounded p-0.5 text-[11px]"
+                style={{ color: 'var(--ink-muted)' }}
+                aria-label="Close commands"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1 sm:grid sm:grid-cols-4 sm:gap-1">
+              {filteredSlash.map((cmd, idx) => {
+                const Icon = cmd.icon;
+                const active = idx === slashState.activeIdx;
+                return (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => executeSlashCommand(cmd)}
+                    className="flex shrink-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors"
+                    style={{
+                      backgroundColor: active ? 'var(--bg-active)' : 'var(--bg)',
+                      borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                      color: 'var(--ink)',
+                    }}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="whitespace-nowrap font-medium">{cmd.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Formatting Toolbar (sits cleanly above virtual keyboard) */}
+      {editorMode !== 'preview' && (
+        <div
+          className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-t px-2.5 py-1.5 sm:hidden"
+          style={{
+            backgroundColor: 'var(--bg-sidebar)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          {[
+            { label: 'Heading', icon: Heading2, action: () => applyLinePrefix('## ') },
+            { label: 'Bold', icon: Bold, action: () => applyWrap('**', '**', 'bold text') },
+            { label: 'Italic', icon: Italic, action: () => applyWrap('*', '*', 'italic text') },
+            { label: 'Checklist', icon: CheckSquare, action: () => applyLinePrefix('- [ ] ') },
+            { label: 'Bullet list', icon: List, action: () => applyLinePrefix('- ') },
+            { label: 'Quote', icon: Quote, action: () => applyLinePrefix('> ') },
+            { label: 'Inline code', icon: Code, action: () => applyWrap('`', '`', 'code') },
+            { label: 'Divider', icon: Minus, action: () => insertAtCursor('\n\n---\n\n') },
+            { label: 'Insert image', icon: ImagePlus, action: () => imageInputRef.current?.click() },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={item.action}
+                aria-label={item.label}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors active:bg-[var(--bg-hover)]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                <Icon className="h-4 w-4" strokeWidth={1.9} />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Subtle status footer */}
       <footer
-        className="flex h-9 shrink-0 items-center justify-between border-t px-4 text-[11px] sm:px-6"
+        className="pb-safe flex min-h-9 shrink-0 items-center justify-between border-t px-4 text-[11px] sm:px-6"
         style={{ borderColor: 'var(--border-subtle)', color: 'var(--ink-muted)' }}
       >
-        <div className="flex items-center gap-3 tabular-nums">
+        <div className="flex items-center gap-3 py-1.5 tabular-nums">
           <span>
             {words} {words === 1 ? 'word' : 'words'}
           </span>
@@ -1368,7 +1411,25 @@ export function NoteEditor({
           <span className="hidden sm:inline">{getReadingTimeLabel(words)}</span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 py-1.5">
+          <div className="sm:hidden">
+            {uploadingImage ? (
+              <span>Uploading…</span>
+            ) : saveState === 'saving' ? (
+              <span>Saving…</span>
+            ) : saveState === 'error' ? (
+              <button
+                type="button"
+                onClick={onRetrySave}
+                className="font-semibold underline"
+                style={{ color: 'var(--danger)' }}
+              >
+                Retry save
+              </button>
+            ) : saveState === 'saved' ? (
+              <span style={{ color: 'var(--accent)' }}>Saved</span>
+            ) : null}
+          </div>
           <button
             type="button"
             onClick={onOpenHistory}

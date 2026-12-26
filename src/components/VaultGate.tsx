@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Loader2, Menu, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 
 export function VaultGate({
   hasPasskey,
+  onOpenSidebar,
   onUnlocked,
 }: {
   hasPasskey: boolean;
+  onOpenSidebar?: () => void;
   onUnlocked: (hasPasskeyNow: boolean) => void;
 }) {
   const [passkey, setPasskey] = useState('');
@@ -59,9 +61,28 @@ export function VaultGate({
 
   return (
     <main
-      className="flex h-full flex-1 items-center justify-center p-6"
+      className="folio-scroll relative flex h-full flex-1 flex-col items-center justify-center overflow-y-auto p-5 pt-16 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pt-6 md:pb-6"
       style={{ backgroundColor: 'var(--bg)' }}
     >
+      {onOpenSidebar && (
+        <div
+          className="pt-safe absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b px-3.5 lg:hidden"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <button
+            type="button"
+            onClick={onOpenSidebar}
+            className="flex h-9 w-9 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)]"
+            style={{ color: 'var(--ink-secondary)' }}
+            aria-label="Open menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="font-serif-editorial text-lg font-medium" style={{ color: 'var(--ink)' }}>
+            Hidden Vault
+          </span>
+        </div>
+      )}
       <div
         className="animate-scale-in w-full max-w-sm rounded-2xl border p-7 text-center"
         style={{

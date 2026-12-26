@@ -9,6 +9,7 @@ import { PageModal } from './components/PageModal';
 import { ConfirmModal, DeletePageModal } from './components/ConfirmModal';
 import { AccountModal } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
+import { MobileNav } from './components/MobileNav';
 import { TrashView } from './components/TrashView';
 import { VaultGate } from './components/VaultGate';
 import { VersionHistoryDrawer } from './components/VersionHistoryDrawer';
@@ -60,6 +61,7 @@ export default function App() {
   const [sendingVerify, setSendingVerify] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
+  const pendingShortcutActionRef = useRef<string | null>(null);
 
   const [pages, setPages] = useState<Page[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
@@ -373,9 +375,25 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const verify = params.get('verify');
     const reset = params.get('reset');
+    const action = params.get('action');
+    const initialView = params.get('view');
 
     if (reset) {
       setResetToken(reset);
+    }
+
+    if (initialView === 'hidden') {
+      setView({ kind: 'hidden' });
+      params.delete('view');
+      const next = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
+    }
+
+    if (action === 'new') {
+      pendingShortcutActionRef.current = 'new';
+      params.delete('action');
+      const next = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}`);
     }
 
     if (verify) {
@@ -431,6 +449,19 @@ export default function App() {
       void loadWorkspace();
     }
   }, [user?.id]);
+
+  // Execute PWA home-screen shortcut (?action=new) once pages finish loading
+  useEffect(() => {
+    if (
+      user &&
+      !workspaceLoading &&
+      pendingShortcutActionRef.current === 'new' &&
+      pages.length > 0
+    ) {
+      pendingShortcutActionRef.current = null;
+      void handleCreateNote();
+    }
+  }, [user, workspaceLoading, pages.length]);
 
   useEffect(() => {
     if (user && vaultUnlocked) {
@@ -1160,6 +1191,7 @@ export default function App() {
         ) : view.kind === 'hidden' && !searchQuery.trim() && !vaultUnlocked ? (
           <VaultGate
             hasPasskey={user.hasVaultPasskey}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
             onUnlocked={(hasPasskeyNow) => {
               setUser((u) => (u ? { ...u, hasVaultPasskey: hasPasskeyNow } : u));
               setVaultUnlocked(true);
@@ -1350,6 +1382,23 @@ export default function App() {
         onNotify={notify}
         onClose={() => setAccountOpen(false)}
       />
+
+      {/* Native-feeling Mobile Bottom Navigation Bar (hidden while typing in editor) */}
+      {(mobilePane === 'list' ||
+        view.kind === 'trash' ||
+        (view.kind === 'hidden' && !vaultUnlocked)) &&
+        !focusMode && (
+          <MobileNav
+            view={view}
+            sidebarOpen={mobileSidebarOpen}
+            canCreateNote={pages.length > 0}
+            onSelectAllNotes={() => handleSelectView({ kind: 'all' })}
+            onOpenPages={() => setMobileSidebarOpen(true)}
+            onCreateNote={() => void handleCreateNote()}
+            onOpenSearch={() => setPaletteOpen(true)}
+            onOpenAccount={() => setAccountOpen(true)}
+          />
+        )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

@@ -318,10 +318,14 @@ export function AccountModal({
   };
 
   const otherSessionsCount = sessions.filter((s) => !s.isCurrent).length;
+  const isIosSafari =
+    typeof navigator !== 'undefined' &&
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) &&
+    !(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/35 sm:items-center sm:p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -330,7 +334,7 @@ export function AccountModal({
       aria-labelledby="account-modal-title"
     >
       <div
-        className="animate-scale-in folio-scroll max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-6"
+        className="animate-sheet-up folio-scroll max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-b-0 p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:max-h-[88vh] sm:rounded-2xl sm:border-b sm:pb-6"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           borderColor: 'var(--border)',
@@ -500,6 +504,23 @@ export function AccountModal({
             <Smartphone className="h-3.5 w-3.5" />
             Install Folio as an App
           </button>
+        )}
+
+        {!canInstallPwa && isIosSafari && (
+          <div
+            className="mt-2.5 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[11.5px] leading-relaxed"
+            style={{
+              backgroundColor: 'var(--bg)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            <Smartphone className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span>
+              Install on iPhone/iPad: tap <strong>Share</strong> in Safari, then choose{' '}
+              <strong>Add to Home Screen</strong>.
+            </span>
+          </div>
         )}
 
         {/* Active Sessions */}

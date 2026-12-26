@@ -134,27 +134,32 @@ export function TrashView({
       style={{ backgroundColor: 'var(--bg)' }}
     >
       <header
-        className="flex h-14 shrink-0 items-center justify-between border-b px-4 sm:px-6"
+        className="pt-safe flex min-h-14 shrink-0 items-center justify-between gap-2 border-b px-3.5 sm:px-6"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2 py-2 sm:gap-2.5">
           <button
             type="button"
             onClick={onOpenSidebar}
-            className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)] lg:hidden"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)] lg:hidden"
             style={{ color: 'var(--ink-secondary)' }}
             aria-label="Open menu"
           >
-            <Menu className="h-4.5 w-4.5" />
+            <Menu className="h-5 w-5" />
           </button>
-          <Trash2 className="h-4.5 w-4.5" style={{ color: 'var(--ink-muted)' }} />
-          <h1
-            className="font-serif-editorial text-xl font-medium"
-            style={{ color: 'var(--ink)' }}
-          >
-            Trash
-          </h1>
-          <span className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <Trash2 className="h-4.5 w-4.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
+          <div className="min-w-0">
+            <h1
+              className="font-serif-editorial text-xl leading-tight font-medium"
+              style={{ color: 'var(--ink)' }}
+            >
+              Trash
+            </h1>
+            <p className="text-[11px] sm:hidden" style={{ color: 'var(--ink-muted)' }}>
+              Auto-deletes after 30 days
+            </p>
+          </div>
+          <span className="hidden text-xs sm:inline" style={{ color: 'var(--ink-muted)' }}>
             · Items auto-delete after 30 days
           </span>
         </div>
@@ -163,7 +168,7 @@ export function TrashView({
           <button
             type="button"
             onClick={() => setConfirmEmpty(true)}
-            className="rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--danger-soft)]"
+            className="shrink-0 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--danger-soft)]"
             style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
           >
             Empty Trash
@@ -171,7 +176,7 @@ export function TrashView({
         )}
       </header>
 
-      <div className="folio-scroll flex-1 overflow-y-auto px-5 py-8 sm:px-10">
+      <div className="folio-scroll flex-1 overflow-y-auto px-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pt-6 sm:px-10 sm:py-8 md:pb-8">
         <div className="mx-auto max-w-3xl">
           {loading ? (
             <div className="flex justify-center py-20">

@@ -12,7 +12,7 @@ export function ToastContainer({
 
   return (
     <div
-      className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2"
+      className="pointer-events-none fixed inset-x-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 flex flex-col items-center gap-2 md:inset-x-auto md:bottom-5 md:right-5 md:items-end"
       aria-live="polite"
       aria-atomic="true"
     >
@@ -21,7 +21,7 @@ export function ToastContainer({
         return (
           <div
             key={toast.id}
-            className="animate-slide-up pointer-events-auto flex max-w-sm items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg"
+            className="animate-slide-up pointer-events-auto flex w-full max-w-sm items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg md:w-auto"
             style={{
               backgroundColor: 'var(--bg-elevated)',
               borderColor:
@@ -57,7 +57,7 @@ export function ToastContainer({
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="rounded-md p-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+              className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)]"
               style={{ color: 'var(--ink-muted)' }}
               aria-label="Dismiss notification"
             >

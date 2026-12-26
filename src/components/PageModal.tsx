@@ -85,7 +85,7 @@ export function PageModal({
 
   return (
     <div
-      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/35 sm:items-center sm:p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
@@ -94,7 +94,7 @@ export function PageModal({
       aria-labelledby="page-modal-title"
     >
       <div
-        className="animate-scale-in w-full max-w-md rounded-2xl border p-6"
+        className="animate-sheet-up w-full max-w-md rounded-t-3xl border border-b-0 p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:rounded-2xl sm:border-b sm:pb-6"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           borderColor: 'var(--border)',
