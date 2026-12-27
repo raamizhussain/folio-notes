@@ -74,6 +74,13 @@ export default function App() {
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sort, setSort] = useState<NoteSort>('updated');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('folio-sidebar-collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [focusMode, setFocusMode] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<'list' | 'editor'>('list');
@@ -929,6 +936,25 @@ export default function App() {
     }
   };
 
+  const toggleSidebar = useCallback(() => {
+    if (focusMode) {
+      // Coming out of focus mode with the sidebar button shows Notes List + Editor (sidebar open/closed flipped)
+      setFocusMode(false);
+      setSidebarCollapsed(false);
+      try {
+        localStorage.setItem('folio-sidebar-collapsed', 'false');
+      } catch {}
+      return;
+    }
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('folio-sidebar-collapsed', String(next));
+      } catch {}
+      return next;
+    });
+  }, [focusMode]);
+
   const handleSignOut = useCallback(async () => {
     await flushAllSaves();
     try {
@@ -973,6 +999,12 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
+
+      if (mod && key === '\\') {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
 
       if (mod && (key === 'k' || key === 'p')) {
         e.preventDefault();
@@ -1027,6 +1059,7 @@ export default function App() {
     accountOpen,
     flushNoteSave,
     handleCreateNote,
+    toggleSidebar,
     notify,
   ]);
 
@@ -1150,6 +1183,7 @@ export default function App() {
             view={view}
             searchQuery={searchQuery}
             isDark={isDark}
+            desktopHidden={sidebarCollapsed}
             mobileOpen={mobileSidebarOpen}
             searchInputRef={searchInputRef}
             onCloseMobile={() => setMobileSidebarOpen(false)}
@@ -1181,7 +1215,9 @@ export default function App() {
         {view.kind === 'trash' && !searchQuery.trim() ? (
           <TrashView
             isDark={isDark}
+            sidebarCollapsed={sidebarCollapsed}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onToggleSidebar={toggleSidebar}
             onChanged={() => {
               void loadWorkspace();
               if (vaultUnlocked) void loadHiddenNotes();
@@ -1191,7 +1227,9 @@ export default function App() {
         ) : view.kind === 'hidden' && !searchQuery.trim() && !vaultUnlocked ? (
           <VaultGate
             hasPasskey={user.hasVaultPasskey}
+            sidebarCollapsed={sidebarCollapsed}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onToggleSidebar={toggleSidebar}
             onUnlocked={(hasPasskeyNow) => {
               setUser((u) => (u ? { ...u, hasVaultPasskey: hasPasskeyNow } : u));
               setVaultUnlocked(true);
@@ -1251,6 +1289,7 @@ export default function App() {
                   allTags={tagsWithCounts}
                   saveState={saveState}
                   isDark={isDark}
+                  sidebarCollapsed={sidebarCollapsed}
                   focusMode={focusMode}
                   canCreateNote={pages.length > 0}
                   titleInputRef={titleInputRef}
@@ -1269,6 +1308,7 @@ export default function App() {
                   onOpenHistory={() => setHistoryOpen(true)}
                   onDeleteNote={() => activeNote && setDeletingNote(activeNote)}
                   onRetrySave={() => activeNote && void flushNoteSave(activeNote.id)}
+                  onToggleSidebar={toggleSidebar}
                   onToggleFocusMode={() => setFocusMode((v) => !v)}
                   onBackToList={() => {
                     if (activeNoteId) void flushNoteSave(activeNoteId);

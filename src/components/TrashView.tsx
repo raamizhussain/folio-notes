@@ -4,6 +4,7 @@ import {
   Loader2,
   Lock,
   Menu,
+  PanelLeftOpen,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
@@ -22,12 +23,16 @@ function daysRemaining(deletedAt: string): number {
 
 export function TrashView({
   isDark,
+  sidebarCollapsed = false,
   onOpenSidebar,
+  onToggleSidebar,
   onChanged,
   onNotify,
 }: {
   isDark: boolean;
+  sidebarCollapsed?: boolean;
   onOpenSidebar: () => void;
+  onToggleSidebar?: () => void;
   onChanged: () => void;
   onNotify: (msg: string, tone?: 'default' | 'success' | 'error') => void;
 }) {
@@ -147,6 +152,18 @@ export function TrashView({
           >
             <Menu className="h-5 w-5" />
           </button>
+          {sidebarCollapsed && onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)] lg:flex"
+              style={{ color: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
+              title="Show pages sidebar (⌘\)"
+              aria-label="Show pages sidebar"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          )}
           <Trash2 className="h-4.5 w-4.5 shrink-0" style={{ color: 'var(--ink-muted)' }} />
           <div className="min-w-0">
             <h1

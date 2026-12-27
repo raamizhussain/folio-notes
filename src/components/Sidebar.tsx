@@ -31,6 +31,7 @@ export function Sidebar({
   view,
   searchQuery,
   isDark,
+  desktopHidden = false,
   mobileOpen,
   searchInputRef,
   onCloseMobile,
@@ -57,6 +58,7 @@ export function Sidebar({
   view: ViewSelection;
   searchQuery: string;
   isDark: boolean;
+  desktopHidden?: boolean;
   mobileOpen: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onCloseMobile: () => void;
@@ -642,7 +644,7 @@ export function Sidebar({
 
   return (
     <>
-      <div className="hidden h-full lg:block">{sidebarContent}</div>
+      {!desktopHidden && <div className="hidden h-full lg:block">{sidebarContent}</div>}
       {mobileOpen && (
         <div
           className="animate-fade-in fixed inset-0 z-40 flex bg-black/35 backdrop-blur-[2px] lg:hidden"

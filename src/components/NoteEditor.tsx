@@ -28,6 +28,8 @@ import {
   Minimize2,
   Minus,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   PenLine,
   Pin,
   Plus,
@@ -99,6 +101,7 @@ export function NoteEditor({
   allTags,
   saveState,
   isDark,
+  sidebarCollapsed,
   focusMode,
   canCreateNote,
   titleInputRef,
@@ -115,6 +118,7 @@ export function NoteEditor({
   onOpenHistory,
   onDeleteNote,
   onRetrySave,
+  onToggleSidebar,
   onToggleFocusMode,
   onBackToList,
   onCreateNote,
@@ -126,6 +130,7 @@ export function NoteEditor({
   allTags: Tag[];
   saveState: SaveState;
   isDark: boolean;
+  sidebarCollapsed: boolean;
   focusMode: boolean;
   canCreateNote: boolean;
   titleInputRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -142,6 +147,7 @@ export function NoteEditor({
   onOpenHistory: () => void;
   onDeleteNote: () => void;
   onRetrySave: () => void;
+  onToggleSidebar: () => void;
   onToggleFocusMode: () => void;
   onBackToList: () => void;
   onCreateNote: () => void;
@@ -171,21 +177,35 @@ export function NoteEditor({
   const [unlocking, setUnlocking] = useState(false);
 
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
-  useLayoutEffect(() => {
-    const el = titleInputRef.current;
+  // Resize textarea WITHOUT letting the browser clamp/jump the scroll position
+  const resizeTextareaPreservingScroll = (
+    el: HTMLTextAreaElement | null,
+    minHeight: number
+  ) => {
     if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
+    const scroller = scrollContainerRef.current;
+    const prevScrollTop = scroller ? scroller.scrollTop : 0;
+
+    // Temporarily keep parent scrollHeight anchored by avoiding collapse flicker
+    el.style.height = '0px';
+    const nextHeight = Math.max(el.scrollHeight, minHeight);
+    el.style.height = `${nextHeight}px`;
+
+    if (scroller && scroller.scrollTop !== prevScrollTop) {
+      scroller.scrollTop = prevScrollTop;
+    }
+  };
+
+  useLayoutEffect(() => {
+    resizeTextareaPreservingScroll(titleInputRef.current, 0);
   }, [note?.id, note?.title, editorMode, titleInputRef]);
 
   useLayoutEffect(() => {
-    const el = bodyRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.max(el.scrollHeight, 360)}px`;
+    resizeTextareaPreservingScroll(bodyRef.current, 320);
   }, [note?.id, note?.content, editorMode]);
 
   useEffect(() => {
@@ -194,6 +214,9 @@ export function NoteEditor({
     setMenuOpen(false);
     setAddingTag(false);
     setSlashState({ open: false, slashIndex: -1, query: '', activeIdx: 0 });
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
     if (note && !note.title && !note.content && !note.isLocked) {
       setEditorMode('write');
     }
@@ -796,13 +819,39 @@ export function NoteEditor({
 
           <button
             type="button"
+            onClick={onToggleSidebar}
+            className="hidden h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] lg:flex"
+            style={{
+              color: sidebarCollapsed && !focusMode ? 'var(--accent)' : 'var(--ink-muted)',
+              backgroundColor: sidebarCollapsed && !focusMode ? 'var(--accent-soft)' : 'transparent',
+            }}
+            title={
+              sidebarCollapsed || focusMode
+                ? 'Show pages sidebar (⌘\\)'
+                : 'Hide pages sidebar (⌘\\)'
+            }
+            aria-label={
+              sidebarCollapsed || focusMode
+                ? 'Show pages sidebar'
+                : 'Hide pages sidebar'
+            }
+          >
+            {sidebarCollapsed || focusMode ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleFocusMode}
             className="hidden h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-hover)] md:flex"
             style={{
               color: focusMode ? 'var(--accent)' : 'var(--ink-muted)',
               backgroundColor: focusMode ? 'var(--accent-soft)' : 'transparent',
             }}
-            title={focusMode ? 'Exit focus mode (Esc)' : 'Focus mode'}
+            title={focusMode ? 'Exit focus mode (Esc)' : 'Focus mode — hide both sidebars'}
             aria-label={focusMode ? 'Exit focus mode' : 'Enter focus mode'}
           >
             {focusMode ? (
@@ -1110,7 +1159,11 @@ export function NoteEditor({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {editorMode === 'split' ? (
           <div className="grid h-full w-full grid-cols-2 divide-x" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="folio-scroll h-full overflow-y-auto px-6 pb-28 pt-8">
+            <div
+              ref={scrollContainerRef}
+              className="folio-scroll h-full overflow-y-auto px-6 pb-[55vh] pt-8"
+              style={{ overflowAnchor: 'none' }}
+            >
               <textarea
                 ref={titleInputRef}
                 rows={1}
@@ -1138,16 +1191,20 @@ export function NoteEditor({
                 }}
                 placeholder="Type here… or type / for commands"
                 className="w-full resize-none overflow-hidden bg-transparent text-[15px] leading-[1.8] outline-none placeholder:opacity-40"
-                style={{ color: 'var(--ink)', minHeight: '360px' }}
+                style={{ color: 'var(--ink)', minHeight: '320px' }}
               />
             </div>
-            <div className="folio-scroll h-full overflow-y-auto px-7 pb-28 pt-8">
+            <div className="folio-scroll h-full overflow-y-auto px-7 pb-[45vh] pt-8">
               {renderMarkdownPreview()}
             </div>
           </div>
         ) : (
-          <div className="folio-scroll flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-[740px] px-5 pb-20 pt-7 sm:px-10 sm:pb-28 sm:pt-12">
+          <div
+            ref={scrollContainerRef}
+            className="folio-scroll flex-1 overflow-y-auto"
+            style={{ overflowAnchor: 'none' }}
+          >
+            <div className="mx-auto w-full max-w-[740px] px-5 pb-[55vh] pt-7 sm:px-10 sm:pt-12">
               {editorMode === 'write' ? (
                 <>
                   <textarea

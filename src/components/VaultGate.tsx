@@ -1,14 +1,18 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, Menu, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Loader2, Menu, PanelLeftOpen, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 
 export function VaultGate({
   hasPasskey,
+  sidebarCollapsed = false,
   onOpenSidebar,
+  onToggleSidebar,
   onUnlocked,
 }: {
   hasPasskey: boolean;
+  sidebarCollapsed?: boolean;
   onOpenSidebar?: () => void;
+  onToggleSidebar?: () => void;
   onUnlocked: (hasPasskeyNow: boolean) => void;
 }) {
   const [passkey, setPasskey] = useState('');
@@ -64,6 +68,18 @@ export function VaultGate({
       className="folio-scroll relative flex h-full flex-1 flex-col items-center justify-center overflow-y-auto p-5 pt-16 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pt-6 md:pb-6"
       style={{ backgroundColor: 'var(--bg)' }}
     >
+      {sidebarCollapsed && onToggleSidebar && (
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          className="absolute left-4 top-3 hidden h-8 w-8 items-center justify-center rounded-lg hover:bg-[var(--bg-hover)] lg:flex"
+          style={{ color: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
+          title="Show pages sidebar (⌘\)"
+          aria-label="Show pages sidebar"
+        >
+          <PanelLeftOpen className="h-4 w-4" />
+        </button>
+      )}
       {onOpenSidebar && (
         <div
           className="pt-safe absolute inset-x-0 top-0 flex h-14 items-center gap-2 border-b px-3.5 lg:hidden"
